@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0
+
+- New Index labels menu: letters across and numbers down (AB11), numbers across and letters down (B11), or numbers on both (02-11).
+- Letters can start at A or AA and can skip I and O, the first number can be set, and the rows can be counted from the bottom.
+- These choices are stored in the project.
+
 ## 1.2.2
 
 - Square sizes of 10 m and 20 m are added, so the automatic size also suits scales larger than 1:3 000.

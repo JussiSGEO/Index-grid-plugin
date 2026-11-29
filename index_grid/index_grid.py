@@ -41,7 +41,6 @@ AUTO_MM = 15.0               # automatic size: the smallest size whose squares a
 STYLES = ["Tag", "Boxed", "Dark", "Plain"]                    # label style templates
 HEAVY = {0: "Off", 2: "Every 2nd line", 5: "Every 5th line", 10: "Every 10th line"}
 LABEL_SIZES = {"Small": 9, "Medium": 12, "Large": 15}         # points, on screen
-FIRST_ROW = 10               # the number of the first row
 MIN_PIXELS = 8               # squares smaller than this on screen are not drawn
 MAX_SQUARES = 20000          # refuse to save more squares than this
 GROUP_NAME = "Index grid"
@@ -95,21 +94,82 @@ def auto_size(scale):
     return float(SIZES[-1])
 
 
-def column_name(index):
-    # 0 is AA, 1 is AB, 26 is BA. After ZZ come AAA, AAB and so on.
-    # Columns to the left of the origin (fixed lettering only) get a minus sign.
+def letters(index, double, skip):
+    # The letters of a column or row, counted from 0.
+    # double: AA, AB ... ZZ, then AAA. Otherwise A, B ... Z, then AA, as in a spreadsheet.
+    # skip leaves out I and O, which are easily read as 1 and 0.
+    # Squares before the origin (fixed lettering only) get a minus sign.
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ" if skip else "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    base = len(alphabet)
     sign = ""
     if index < 0:
         sign = "-"
         index = -index - 1
-    if index < 676:
-        return sign + chr(65 + index // 26) + chr(65 + index % 26)
-    index = index - 676
-    return sign + chr(65 + (index // 676) % 26) + chr(65 + (index // 26) % 26) + chr(65 + index % 26)
+    if double:
+        if index < base * base:
+            return sign + alphabet[index // base] + alphabet[index % base]
+        index = index - base * base
+        first = alphabet[(index // (base * base)) % base]
+        return sign + first + alphabet[(index // base) % base] + alphabet[index % base]
+    text = ""
+    index = index + 1
+    while index > 0:
+        index, rest = divmod(index - 1, base)
+        text = alphabet[rest] + text
+    return sign + text
 
 
-def row_name(index):
-    return str(FIRST_ROW + index)
+# A label scheme is a dictionary: kind is "LN" (letters across, numbers down), "NL" (numbers across,
+# letters down) or "NN" (numbers on both); double and skip are for the letters; first is the first
+# number; up counts the rows from the bottom.
+def number_label(scheme, index):
+    number = scheme["first"] + index
+    return "%02d" % number if scheme["kind"] == "NN" else str(number)
+
+
+def column_label(scheme, index):
+    if scheme["kind"] == "LN":
+        return letters(index, scheme["double"], scheme["skip"])
+    return number_label(scheme, index)
+
+
+def row_label(scheme, index):
+    if scheme["kind"] == "NL":
+        return letters(index, scheme["double"], scheme["skip"])
+    return number_label(scheme, index)
+
+
+def index_name(scheme, column, row):
+    # the index of one square: AB11, B2 (letters first) or 02-11
+    if scheme["kind"] == "NL":
+        return row_label(scheme, row) + column_label(scheme, column)
+    if scheme["kind"] == "NN":
+        return column_label(scheme, column) + "-" + row_label(scheme, row)
+    return column_label(scheme, column) + row_label(scheme, row)
+
+
+# A frame says where the squares are: (x0, y0, step, up). x0 is the left edge of the first column.
+# y0 is the top edge of the first row, or its bottom edge when the rows are counted from the bottom.
+def row_at(frame, y):
+    x0, y0, step, up = frame
+    return math.floor((y - y0) / step) if up else math.floor((y0 - y) / step)
+
+
+def row_middle(frame, row):
+    x0, y0, step, up = frame
+    return y0 + (row + 0.5) * step if up else y0 - (row + 0.5) * step
+
+
+def row_top(frame, row):
+    x0, y0, step, up = frame
+    return y0 + (row + 1) * step if up else y0 - row * step
+
+
+def rows_between(frame, y_low, y_high):
+    # the row numbers that can touch the band between two y values, with one to spare at each end
+    a = row_at(frame, y_low)
+    b = row_at(frame, y_high)
+    return range(min(a, b) - 1, max(a, b) + 2)
 
 
 def nice_number(value):
@@ -248,7 +308,7 @@ class IndexGridPlugin:
         self.busy = False
         self.last_key = None
         self.visible = {}        # layer kind -> ticked or not, kept across redraws
-        self.frame = None        # (x0, y0, step) of the grid on screen: top left corner of AA10 and square size
+        self.frame = None        # (x0, y0, step, up) of the grid on screen, see row_at
         self.drawn_size = 500.0  # the square size of the grid on screen, in metres
 
     # ---------- settings ----------
@@ -282,6 +342,35 @@ class IndexGridPlugin:
 
     def fixed(self):
         return QgsProject.instance().readEntry("index_grid", "mode", "follow")[0] == "fixed"
+
+    def scheme(self):
+        # how the squares are named; kept in the project, because it decides what an index means
+        project = QgsProject.instance()
+        kind = project.readEntry("index_grid", "labels_kind", "LN")[0]
+        return {
+            "kind": kind if kind in ("LN", "NL", "NN") else "LN",
+            "double": project.readBoolEntry("index_grid", "labels_double", True)[0],
+            "first": project.readNumEntry("index_grid", "labels_first", 10)[0],
+            "skip": project.readBoolEntry("index_grid", "labels_skip", False)[0],
+            "up": project.readBoolEntry("index_grid", "labels_up", False)[0],
+        }
+
+    def set_label_option(self, name, value):
+        project = QgsProject.instance()
+        if isinstance(value, bool):
+            project.writeEntryBool("index_grid", "labels_" + name, value)
+        else:
+            project.writeEntry("index_grid", "labels_" + name, value)
+        if name == "up" and self.fixed():
+            self.set_origin()        # the origin is a corner of the first square, which has just changed
+        elif self.active:
+            self.refresh(quiet=False)
+
+    def ask_first_number(self):
+        value, accepted = QInputDialog.getInt(self.iface.mainWindow(), "Index Grid", "First number",
+                                              self.scheme()["first"], 0, 9999)
+        if accepted:
+            self.set_label_option("first", int(value))
 
     def fixed_origin(self):
         project = QgsProject.instance()
@@ -321,6 +410,25 @@ class IndexGridPlugin:
         lettering.addSeparator()
         item = lettering.addAction("Set the origin from this view")
         item.triggered.connect(lambda checked=False: self.set_origin())
+
+        index = self.menu.addMenu("Index labels")
+        for kind, text in (("LN", "Letters across, numbers down (AB11)"),
+                           ("NL", "Numbers across, letters down (B11)"),
+                           ("NN", "Numbers on both (02-11)")):
+            add_choice(index, text, lambda k=kind: self.scheme()["kind"] == k,
+                       lambda k=kind: self.set_label_option("kind", k))
+        index.addSeparator()
+        add_choice(index, "Letters start at AA", lambda: self.scheme()["double"],
+                   lambda: self.set_label_option("double", True))
+        add_choice(index, "Letters start at A", lambda: not self.scheme()["double"],
+                   lambda: self.set_label_option("double", False))
+        item = index.addAction("First number...")
+        item.triggered.connect(lambda checked=False: self.ask_first_number())
+        index.addSeparator()
+        add_choice(index, "Skip the letters I and O", lambda: self.scheme()["skip"],
+                   lambda: self.set_label_option("skip", not self.scheme()["skip"]))
+        add_choice(index, "Count the rows from the bottom", lambda: self.scheme()["up"],
+                   lambda: self.set_label_option("up", not self.scheme()["up"]))
 
         styles = self.menu.addMenu("Label style")
         for name in STYLES:
@@ -415,7 +523,7 @@ class IndexGridPlugin:
             self.refresh(quiet=False)
 
     def set_origin(self):
-        # the top left square of the view becomes AA10, and stays there until this is used again
+        # the first square of the view becomes the first index, and stays there until this is used again
         canvas = self.iface.mapCanvas()
         crs = canvas.mapSettings().destinationCrs()
         if crs.isGeographic():
@@ -428,13 +536,14 @@ class IndexGridPlugin:
         step = self.step(crs, size)
         px = canvas.mapUnitsPerPixel()
         pad_left, pad_top = self.pads()
-        x0, y0 = self.view_origin(canvas.extent(), step, pad_left * px, pad_top * px)
+        scheme = self.scheme()
+        x0, y0 = self.view_origin(canvas.extent(), step, pad_left * px, pad_top * px, scheme["up"], 10 * px)
         project.writeEntryDouble("index_grid", "origin_size", size)
         project.writeEntryDouble("index_grid", "origin_x", x0)
         project.writeEntryDouble("index_grid", "origin_y", y0)
         project.writeEntry("index_grid", "mode", "fixed")
-        self.message("The origin is set: the top left square of this view is %s%s. Save the project to keep it."
-                     % (column_name(0), row_name(0)))
+        self.message("The origin is set: the %s left square of this view is %s. Save the project to keep it."
+                     % ("bottom" if scheme["up"] else "top", index_name(scheme, 0, 0)))
         if self.active:
             self.refresh(quiet=True)
 
@@ -458,15 +567,15 @@ class IndexGridPlugin:
 
     def index_at(self, x, y):
         # the index of the square at a map position, for example AD23, or AD23A with sub-squares
-        x0, y0, step = self.frame
+        x0, y0, step, up = self.frame
         column = math.floor((x - x0) / step)
-        row = math.floor((y0 - y) / step)
+        row = row_at(self.frame, y)
         if (column < 0 or row < 0) and not self.fixed():
             return ""
-        text = "Index  " + column_name(column) + row_name(row)
+        text = "Index  " + index_name(self.scheme(), column, row)
         if self.setting("subsquares", False):
             right = (x - x0) / step - column >= 0.5
-            lower = (y0 - y) / step - row >= 0.5
+            lower = y < row_middle(self.frame, row)
             text += "CD"[right] if lower else "AB"[right]
         return text
 
@@ -480,11 +589,15 @@ class IndexGridPlugin:
         factor = LABEL_SIZES.get(self.setting("label_size", "Medium"), 12) / 12.0
         return 50 * factor, 32 * factor
 
-    def view_origin(self, extent, step, pad_left, pad_top):
-        # The top left corner of square AA10 when the lettering follows the view:
-        # the first column and the first row whose centre is inside the view, clear of the pads.
+    def view_origin(self, extent, step, pad_left, pad_top, up=False, pad_bottom=0.0):
+        # The corner of the first square when the lettering follows the view: the first column and
+        # the first row whose centre is inside the view, clear of the pads. The first row is the
+        # top one, or the bottom one when the rows are counted from the bottom.
         column = math.ceil((extent.xMinimum() + pad_left) / step - 0.5)
-        row = math.floor((extent.yMaximum() - pad_top) / step + 0.5)
+        if up:
+            row = math.ceil((extent.yMinimum() + pad_bottom) / step - 0.5)
+        else:
+            row = math.floor((extent.yMaximum() - pad_top) / step + 0.5)
         return column * step, row * step
 
     def ground_size(self, crs, centre, step):
@@ -606,16 +719,17 @@ class IndexGridPlugin:
                 self.message(text, Qgis.MessageLevel.Warning)
             return
 
-        # where the squares sit: the lines are at anchor + whole steps, and (x0, y0) is the corner of AA10
+        # where the squares sit: the lines are at anchor + whole steps, and (x0, y0) is a corner of the first square
+        scheme = self.scheme()
         pad_left, pad_top = self.pads()
         origin = self.fixed_origin() if self.fixed() else None
         if origin is not None:
             x0, y0 = origin
             anchor_x, anchor_y = origin
         else:
-            x0, y0 = self.view_origin(extent, step, pad_left * px, pad_top * px)
+            x0, y0 = self.view_origin(extent, step, pad_left * px, pad_top * px, scheme["up"], 10 * px)
             anchor_x, anchor_y = 0.0, 0.0
-        self.frame = (x0, y0, step)
+        self.frame = (x0, y0, step, scheme["up"])
 
         style = self.setting("style", "Tag")
         heavy_every = self.setting("heavy", 0)
@@ -647,7 +761,7 @@ class IndexGridPlugin:
         colour = line_colour(style)
         self.put_layer(group, "lines", self.line_layer("Grid lines", crs, thin, colour, 190, "0.3"), False)
         self.put_layer(group, "heavy", self.line_layer("Heavy lines", crs, heavy, colour, 240, "0.8"), True)
-        self.put_layer(group, "labels", self.label_layer(crs, extent, px, x0, y0, step, style, label_size), True)
+        self.put_layer(group, "labels", self.label_layer(crs, extent, px, self.frame, scheme, style, label_size), True)
         canvas.refresh()
         if not quiet:
             note = self.crs_note(crs, extent.center(), step, size)
@@ -672,9 +786,10 @@ class IndexGridPlugin:
                                                                               "width": width})))
         return layer
 
-    def label_layer(self, crs, extent, px, x0, y0, step, style, label_size):
+    def label_layer(self, crs, extent, px, frame, scheme, style, label_size):
         # one point per label: letters along the top edge and numbers down the left edge,
         # each at the centre of its square
+        x0, y0, step, up = frame
         layer = QgsVectorLayer("Point?field=text:string(12)&field=edge:string(6)", "Labels", "memory")
         layer.setCrs(crs)
         layer.setCustomProperty("index_grid", "auto")
@@ -702,16 +817,14 @@ class IndexGridPlugin:
                 continue
             if (column < 0 and follow) or column % skip_top != 0:
                 continue
-            add(column_name(column), "top", x, top_y)
-        first = math.floor((y0 - extent.yMaximum()) / step)
-        last = math.ceil((y0 - extent.yMinimum()) / step)
-        for row in range(first, last + 1):
-            y = y0 - (row + 0.5) * step
+            add(column_label(scheme, column), "top", x, top_y)
+        for row in rows_between(frame, extent.yMinimum(), extent.yMaximum()):
+            y = row_middle(frame, row)
             if y > extent.yMaximum() - pad_top * px or y < extent.yMinimum() + 10 * px:
                 continue
             if (row < 0 and follow) or row % skip_left != 0:
                 continue
-            add(row_name(row), "left", left_x, y)
+            add(row_label(scheme, row), "left", left_x, y)
 
         layer.dataProvider().addFeatures(features)
         layer.updateExtents()
@@ -737,16 +850,18 @@ class IndexGridPlugin:
         canvas = self.iface.mapCanvas()
         crs = canvas.mapSettings().destinationCrs()
         extent = canvas.extent()
-        x0, y0, step = self.frame
+        x0, y0, step, up = self.frame
+        scheme = self.scheme()
         follow = not self.fixed()
         columns = range(math.floor((extent.xMinimum() - x0) / step), math.ceil((extent.xMaximum() - x0) / step))
-        rows = range(math.floor((y0 - extent.yMaximum()) / step), math.ceil((y0 - extent.yMinimum()) / step))
+        rows = [row for row in rows_between(self.frame, extent.yMinimum(), extent.yMaximum())
+                if row_top(self.frame, row) > extent.yMinimum() and row_top(self.frame, row) - step < extent.yMaximum()]
         if len(columns) * len(rows) > MAX_SQUARES:
             self.message("This view has about %d squares, which is too many to save. Zoom in first."
                          % (len(columns) * len(rows)), Qgis.MessageLevel.Warning)
             return
         name = "Index squares %s" % size_name(self.drawn_size)
-        layer = QgsVectorLayer("Polygon?field=index:string(12)&field=column:string(6)&field=row:integer",
+        layer = QgsVectorLayer("Polygon?field=index:string(16)&field=column:string(8)&field=row:string(8)",
                                name, "memory")
         layer.setCrs(crs)
         features = []
@@ -755,11 +870,11 @@ class IndexGridPlugin:
                 if follow and (column < 0 or row < 0):
                     continue          # a strip at the edge that is not part of the index of this view
                 left = x0 + column * step
-                top = y0 - row * step
+                top = row_top(self.frame, row)
                 feature = QgsFeature(layer.fields())
                 feature.setGeometry(QgsGeometry.fromRect(QgsRectangle(left, top - step, left + step, top)))
-                feature.setAttributes([column_name(column) + row_name(row), column_name(column),
-                                       FIRST_ROW + row])
+                feature.setAttributes([index_name(scheme, column, row), column_label(scheme, column),
+                                       row_label(scheme, row)])
                 features.append(feature)
         layer.dataProvider().addFeatures(features)
         layer.updateExtents()
@@ -900,11 +1015,14 @@ class IndexGridPlugin:
             half_w = map_w / 1000.0 * scale * units / 2.0
             half_h = map_h / 1000.0 * scale * units / 2.0
             extent = QgsRectangle(centre.x() - half_w, centre.y() - half_h, centre.x() + half_w, centre.y() + half_h)
+        scheme = self.scheme()
+        tiny = step * 1e-6
         if origin is not None:
             x0, y0 = origin
         else:
             # a tiny allowance keeps a snapped frame from losing its first square to rounding
-            x0, y0 = self.view_origin(extent, step, -step * 1e-6, -step * 1e-6)
+            x0, y0 = self.view_origin(extent, step, -tiny, -tiny, scheme["up"], -tiny)
+        frame = (x0, y0, step, scheme["up"])
 
         map_item = QgsLayoutItemMap(layout)
         map_item.attemptSetSceneRect(QRectF(map_x, map_y, map_w, map_h))
@@ -928,51 +1046,55 @@ class IndexGridPlugin:
 
         # The columns and rows of this sheet. A square counts only if its centre is on the sheet,
         # that is, if at least half of it is visible.
-        tiny = step * 1e-6
         first_column = math.ceil((extent.xMinimum() - tiny - x0) / step - 0.5)
         last_column = math.floor((extent.xMaximum() + tiny - x0) / step - 0.5)
-        first_row = math.ceil((y0 - extent.yMaximum() - tiny) / step - 0.5)
-        last_row = math.floor((y0 - extent.yMinimum() + tiny) / step - 0.5)
+        candidates = rows_between(frame, extent.yMinimum(), extent.yMaximum())
+        sheet_rows = [row for row in candidates
+                      if extent.yMinimum() - tiny <= row_middle(frame, row) <= extent.yMaximum() + tiny]
+        first_row = min(sheet_rows) if sheet_rows else 0
+        last_row = max(sheet_rows) if sheet_rows else -1
 
         # The labels are boxes outside the map frame, each level with the centre of its square
         # and a little clear of the frame. Where the squares are narrower than a box, some are left out.
         box_h = 4.4
         box_gap = 1.6
-        widest = max(len(column_name(first_column)), len(column_name(last_column)))
-        top_w = 4.0 + 1.9 * widest
-        left_w = 3.6 + 1.9 * max(len(row_name(first_row)), len(row_name(last_row)))
+        top_w = 4.0 + 1.9 * max(len(column_label(scheme, first_column)), len(column_label(scheme, last_column)))
+        left_w = 3.6 + 1.9 * max(len(row_label(scheme, first_row)), len(row_label(scheme, last_row)))
         skip_top = max(1, math.ceil((top_w + 0.8) / on_paper))
         skip_left = max(1, math.ceil((box_h + 0.8) / on_paper))
         for column in range(first_column, last_column + 1):
             if column % skip_top == 0:
                 centre_x = map_x + (x0 + (column + 0.5) * step - extent.xMinimum()) / step * on_paper
-                self.sheet_label(layout, column_name(column), centre_x, map_y - box_gap - box_h / 2.0,
+                self.sheet_label(layout, column_label(scheme, column), centre_x, map_y - box_gap - box_h / 2.0,
                                  top_w, box_h, style)
-        for row in range(first_row, last_row + 1):
+        for row in sheet_rows:
             if row % skip_left == 0:
-                centre_y = map_y + (extent.yMaximum() - (y0 - (row + 0.5) * step)) / step * on_paper
-                self.sheet_label(layout, row_name(row), map_x - box_gap - left_w / 2.0, centre_y,
+                centre_y = map_y + (extent.yMaximum() - row_middle(frame, row)) / step * on_paper
+                self.sheet_label(layout, row_label(scheme, row), map_x - box_gap - left_w / 2.0, centre_y,
                                  left_w, box_h, style)
 
         # The sub-squares are drawn in one square near the lower left corner of the map. The square
         # must lie wholly on the sheet; if no square does, only the legend explains the sub-squares.
         example_square = ""
         drawn_on_map = False
-        if subsquares and last_column >= first_column and last_row >= first_row:
+        if subsquares and last_column >= first_column and sheet_rows:
             whole_columns = (math.ceil((extent.xMinimum() - x0) / step - 1e-6),
                              math.floor((extent.xMaximum() - x0) / step + 1e-6) - 1)
-            whole_rows = (math.ceil((y0 - extent.yMaximum()) / step - 1e-6),
-                          math.floor((y0 - extent.yMinimum()) / step + 1e-6) - 1)
-            if whole_columns[1] >= whole_columns[0] and whole_rows[1] >= whole_rows[0]:
+            whole_rows = [row for row in candidates
+                          if row_top(frame, row) <= extent.yMaximum() + tiny
+                          and row_top(frame, row) - step >= extent.yMinimum() - tiny]
+            # lowest row first
+            whole_rows.sort(key=lambda row: row_middle(frame, row))
+            if whole_columns[1] >= whole_columns[0] and whole_rows:
                 column = min(whole_columns[0] + 1, whole_columns[1])
-                row = max(whole_rows[1] - 1, whole_rows[0])
+                row = whole_rows[1] if len(whole_rows) > 1 else whole_rows[0]
                 left = map_x + (x0 + column * step - extent.xMinimum()) / step * on_paper
-                top = map_y + (extent.yMaximum() - (y0 - row * step)) / step * on_paper
+                top = map_y + (extent.yMaximum() - row_top(frame, row)) / step * on_paper
                 self.subsquare_key(layout, left, top, on_paper, False)
                 drawn_on_map = True
             else:
                 column, row = first_column, first_row
-            example_square = column_name(column) + row_name(row)
+            example_square = index_name(scheme, column, row)
 
         if legend:
             def named(metres):
@@ -984,8 +1106,8 @@ class IndexGridPlugin:
                 grid_text += words["heavy"] % named(size * heavy_every)
             lines = [
                 "%s   |   %s" % (words["scale"] % scale_text(scale), grid_text),
-                words["range"] % (column_name(first_column), column_name(last_column),
-                                  row_name(first_row), row_name(last_row)),
+                words["range"] % (column_label(scheme, first_column), column_label(scheme, last_column),
+                                  row_label(scheme, first_row), row_label(scheme, last_row)),
                 "%s (%s)" % (crs.description(), crs.authid()),
             ]
             note = self.crs_note(crs, extent.center(), step, size)
