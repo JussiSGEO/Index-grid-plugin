@@ -4,7 +4,7 @@ qgisMinimumVersion=3.40
 qgisMaximumVersion=4.99
 description=A rectangular index grid for the current map view, with letters along the top and numbers down the left, and a print layout
 about=Adds a toolbar button that draws a rectangular grid over the map view in the project CRS, so the lines are always horizontal and vertical. The square size is chosen in metres (50 m to 10 km, or typed in). Columns are lettered AA, AB, AC and so on along the top, and rows are numbered from 10 down the left. Each label sits at the centre of its square and follows the edge of the view. The lettering either follows the view or is fixed to the ground with an origin stored in the project. There are four label styles, optional heavier lines, the index of the square under the cursor in the status bar, and a command to save the squares as a polygon layer. A second button makes a print layout with a choice of paper size, scale, resolution and a legend in English or Finnish, with an optional sub-square key and snapping of the map frame to whole squares.
-version=1.0.1
+version=1.1.0
 author=Jussi Mattila
 email=jussi@sgeo.fi
 homepage=https://github.com/JussiSGEO/Index-grid-plugin
@@ -15,7 +15,9 @@ category=Vector
 tags=grid,index,reference,squares,print,layout
 experimental=False
 deprecated=False
-changelog=1.0.1
+changelog=1.1.0
+    - Print layout: the legend can state the magnetic declination and the angle from grid north to magnetic north, calculated with the World Magnetic Model (WMM2025) for the middle of the sheet and the current date.
+    1.0.1
     - Print layout: the labels are boxes with centred text, set clear of the map frame. The sub-squares are drawn in one square of the map, and the key in the legend sits beside its explanation.
     1.0.0
     - First version.

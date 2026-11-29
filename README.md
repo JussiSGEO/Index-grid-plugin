@@ -17,11 +17,11 @@ The menu beside the button holds the settings.
 - **Sub-squares A to D**: each square divides into four quarters, A and B on top and C and D below, which gives references such as AD23A.
 - **Save squares as layer**: makes an ordinary polygon layer of the squares in view, with the index, column and row as attributes.
 
-**Index grid print layout** builds a print layout of the current view with the grid. You choose the paper size, orientation, scale, square size and resolution. The labels are drawn outside the map frame. An optional legend, in English or Finnish, gives the scale, a scale bar, the square size, the columns and rows on the sheet and the coordinate system. Two more options add a sub-square key and snap the map frame to whole squares. The layout can be saved as a PDF file at once.
+**Index grid print layout** builds a print layout of the current view with the grid. You choose the paper size, orientation, scale, square size and resolution. The labels are drawn outside the map frame. An optional legend, in English or Finnish, gives the scale, a scale bar, the square size, the columns and rows on the sheet and the coordinate system. Three more options add a sub-square key, snap the map frame to whole squares, and state the magnetic declination. The layout can be saved as a PDF file at once.
 
 ## Installation
 
-Download the latest zip file from the [dist](dist) folder of this repository; the current one is [index_grid_1.0.1.zip](dist/index_grid_1.0.1.zip). In QGIS, open Plugins > Manage and Install Plugins > Install from ZIP, select the file and press Install Plugin.
+Download the latest zip file from the [dist](dist) folder of this repository; the current one is [index_grid_1.1.0.zip](dist/index_grid_1.1.0.zip). In QGIS, open Plugins > Manage and Install Plugins > Install from ZIP, select the file and press Install Plugin.
 
 The plugin needs QGIS 3.40 or newer and nothing else. It has been tested on QGIS 4.0.
 
@@ -32,6 +32,8 @@ The project CRS must be a projected one. A CRS in degrees, such as WGS 84 (EPSG:
 In "Follows the view" mode, AA10 is the first square that is at least half visible. A narrower strip at the left or top edge of the view has no label and no index, and the same place gets a different index when the map moves. Use "Fixed to the ground" when the indices must stay the same between views and prints.
 
 In "Fixed to the ground" mode, columns to the left of the origin are written with a minus sign, and rows above it count down from 9.
+
+The magnetic declination is calculated with the World Magnetic Model, WMM2025, for the middle of the sheet and the current date. The model is valid until the end of 2029 and describes the main field of the Earth. Local magnetic anomalies, which can be strong over iron-rich bedrock, are not included.
 
 The grid is a set of temporary layers that the plugin redraws. Use "Save squares as layer" and export the result to keep the squares.
 

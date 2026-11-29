@@ -13,6 +13,7 @@
 #
 # Index Grid: draws a rectangular grid in the project CRS for the current map view,
 # with letters (AA, AB, ...) along the top edge and numbers (10, 11, ...) down the left edge.
+import datetime
 import math
 import os
 
@@ -22,8 +23,10 @@ from qgis.PyQt.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QInputDialog, QLabel,
     QLineEdit, QMenu, QToolButton,
 )
+from .wmm import WMM_NAME, WMM_VALID_UNTIL, decimal_year, declination
 from qgis.core import (
-    Qgis, QgsDistanceArea, QgsFeature, QgsFillSymbol, QgsGeometry, QgsLayoutExporter, QgsLayoutItemLabel,
+    Qgis, QgsCoordinateReferenceSystem, QgsCoordinateTransform,
+    QgsDistanceArea, QgsFeature, QgsFillSymbol, QgsGeometry, QgsLayoutExporter, QgsLayoutItemLabel,
     QgsLayoutItemMap, QgsLayoutItemMapGrid, QgsLayoutItemPage, QgsLayoutItemPicture, QgsLayoutItemPolyline,
     QgsLayoutItemScaleBar, QgsLayoutItemShape, QgsLayoutMeasurement, QgsLayoutPoint, QgsLineSymbol,
     QgsNullSymbolRenderer,
@@ -53,6 +56,10 @@ WORDS = {
         "range": "Columns %s to %s   |   Rows %s to %s",
         "sub": "Each square divides into four %s sub-squares A, B, C and D, as drawn in square %s on the map. "
                "Example: %s",
+        "magnetic": "Magnetic declination %s (%s, %s %d)\nMagnetic north is %s of grid north",
+        "east": "east", "west": "west",
+        "months": ["January", "February", "March", "April", "May", "June", "July", "August", "September",
+                   "October", "November", "December"],
     },
     "Finnish": {
         "scale": "Mittakaava %s",
@@ -61,6 +68,10 @@ WORDS = {
         "range": "Sarakkeet %s–%s   |   Rivit %s–%s",
         "sub": "Kukin ruutu voidaan jakaa neljään aliruutuun (%s) A, B, C ja D, kuten kartan ruudussa %s. "
                "Esimerkki: %s",
+        "magnetic": "Magneettinen eranto %s (%s, %s %d)\nMagneettinen pohjoinen on %s karttapohjoisesta",
+        "east": "itään", "west": "länteen",
+        "months": ["tammikuu", "helmikuu", "maaliskuu", "huhtikuu", "toukokuu", "kesäkuu", "heinäkuu", "elokuu",
+                   "syyskuu", "lokakuu", "marraskuu", "joulukuu"],
     },
 }
 
@@ -195,6 +206,8 @@ class PrintDialog(QDialog):
         form.addRow("", self.subsquares)
         self.snap = QCheckBox("Snap the map frame to whole squares")
         form.addRow("", self.snap)
+        self.declination = QCheckBox("Add the magnetic declination to the legend")
+        form.addRow("", self.declination)
         self.pdf = QCheckBox("Also save the map as a PDF file")
         form.addRow("", self.pdf)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -746,7 +759,7 @@ class IndexGridPlugin:
                                    dialog.orientation.currentText() == "Landscape", dialog.chosen_scale(),
                                    dialog.chosen_size(), dialog.chosen_dpi(), dialog.legend.isChecked(),
                                    dialog.language.currentText(), dialog.subsquares.isChecked(),
-                                   dialog.snap.isChecked(), pdf_path)
+                                   dialog.snap.isChecked(), pdf_path, dialog.declination.isChecked())
         if layout is not None:
             self.iface.openLayoutDesigner(layout)
 
@@ -781,7 +794,7 @@ class IndexGridPlugin:
         return grid
 
     def build_layout(self, title, paper, landscape, scale, size, dpi, legend, language="English",
-                     subsquares=False, snap=False, pdf_path=None):
+                     subsquares=False, snap=False, pdf_path=None, magnetic=False):
         # scale None fits the current view. The map is drawn in the project CRS, as on screen.
         project = QgsProject.instance()
         canvas = self.iface.mapCanvas()
@@ -810,7 +823,7 @@ class IndexGridPlugin:
         # millimetres: page margin, room for the labels at the left and top, and a strip for the legend
         margin = 5
         room_left, room_top = 11, 7.5
-        strip = 22 if legend else 0
+        strip = (29 if magnetic else 22) if legend else 0
         gap = 2 if legend else 0
         area_x = margin + room_left
         area_y = margin + room_top
@@ -931,6 +944,8 @@ class IndexGridPlugin:
             note = self.crs_note(crs, extent.center(), step, size)
             if note:
                 lines.append(note)
+            if magnetic:
+                lines.append(self.magnetic_note(crs, extent.center(), words, language))
             strip_y = page_h - margin - strip
             self.layout_label(layout, title, area_x, strip_y, area_w * 0.42, 6, 13, True)
             self.layout_label(layout, "\n".join(lines), area_x, strip_y + 6, area_w * 0.42, strip - 6, 7.5, False)
@@ -988,6 +1003,31 @@ class IndexGridPlugin:
             else:
                 self.message("The PDF could not be saved.", Qgis.MessageLevel.Warning)
         return layout
+
+    def magnetic_note(self, crs, centre, words, language):
+        # The magnetic declination at the middle of the sheet today, from the World Magnetic Model,
+        # and the angle from grid north (straight up on the sheet) to magnetic north.
+        # Angles are clockwise, so east is positive.
+        project = QgsProject.instance()
+        wgs = QgsCoordinateReferenceSystem("EPSG:4326")
+        here = QgsCoordinateTransform(crs, wgs, project).transform(centre)
+        up = QgsCoordinateTransform(wgs, crs, project).transform(QgsPointXY(here.x(), here.y() + 0.01))
+        # true north seen from grid north
+        convergence = math.degrees(math.atan2(up.x() - centre.x(), up.y() - centre.y()))
+        today = datetime.date.today()
+        year = decimal_year(today)
+        from_true = declination(here.y(), here.x(), year)
+        from_grid = convergence + from_true
+        if year >= WMM_VALID_UNTIL:
+            self.message("The magnetic model in this plugin has expired. Check the declination from another source.",
+                         Qgis.MessageLevel.Warning)
+
+        def angle(value):
+            text = "%.1f° %s" % (abs(value), words["east"] if value >= 0 else words["west"])
+            return text.replace(".", ",") if language == "Finnish" else text
+
+        return words["magnetic"] % (angle(from_true), WMM_NAME, words["months"][today.month - 1], today.year,
+                                    angle(from_grid))
 
     def sheet_label(self, layout, text, centre_x, centre_y, w, h, style):
         # one label of the print: a box in the chosen style with the text in its middle
