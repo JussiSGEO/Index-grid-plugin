@@ -10,7 +10,7 @@ The plugin adds two buttons to the QGIS toolbar.
 
 The menu beside the button holds the settings.
 
-- **Square size**: 50 m, 100 m, 200 m, 250 m, 500 m, 1 km, 2 km, 5 km or 10 km, or any size typed in metres. The size stays fixed while you zoom.
+- **Square size**: Automatic, which is the default, takes the size from the map scale so that the squares are at least 15 mm wide on paper, for example 500 m at 1:25 000 and 5 km at 1:200 000. You can also choose a size from 50 m to 100 km or type any size in metres, and that size then stays as it is while you zoom.
 - **Lettering**: "Follows the view" makes the top left square of the view AA10. "Fixed to the ground" keeps an origin that is stored in the project, so a square keeps its index wherever you pan.
 - **Label style**: Tag, Boxed, Dark or Plain, in three sizes.
 - **Heavier lines**: every 2nd, 5th or 10th line can be drawn heavier.
@@ -21,7 +21,7 @@ The menu beside the button holds the settings.
 
 ## Installation
 
-Download the latest zip file from the [dist](dist) folder of this repository; the current one is [index_grid_1.1.1.zip](dist/index_grid_1.1.1.zip). In QGIS, open Plugins > Manage and Install Plugins > Install from ZIP, select the file and press Install Plugin.
+Download the latest zip file from the [dist](dist) folder of this repository; the current one is [index_grid_1.2.0.zip](dist/index_grid_1.2.0.zip). In QGIS, open Plugins > Manage and Install Plugins > Install from ZIP, select the file and press Install Plugin.
 
 The plugin needs QGIS 3.40 or newer and nothing else. It has been tested on QGIS 4.0.
 
@@ -29,7 +29,7 @@ The plugin needs QGIS 3.40 or newer and nothing else. It has been tested on QGIS
 
 The project CRS must be a projected one. A CRS in degrees, such as WGS 84 (EPSG:4326), is refused. A CRS that stretches distances, such as Web Mercator (EPSG:3857), gives a warning that states the true size of a square on the ground.
 
-In "Follows the view" mode, AA10 is the first square that is at least half visible. A narrower strip at the left or top edge of the view has no label and no index, and the same place gets a different index when the map moves. Use "Fixed to the ground" when the indices must stay the same between views and prints.
+In "Follows the view" mode, AA10 is the first square that is at least half visible. A narrower strip at the left or top edge of the view has no label and no index, and the same place gets a different index when the map moves. Use "Fixed to the ground" when the indices must stay the same between views and prints. With fixed lettering, the automatic size no longer changes with the zoom but stays as it was when the origin was set.
 
 In "Fixed to the ground" mode, columns to the left of the origin are written with a minus sign, and rows above it count down from 9.
 

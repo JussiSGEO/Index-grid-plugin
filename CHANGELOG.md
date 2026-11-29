@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0
+
+- New automatic square size, which is the default: the size follows the map scale, for example 500 m at 1:25 000 and 5 km at 1:200 000.
+- Sizes of 20 km, 50 km and 100 km are added.
+- With fixed lettering the size stays as it was when the origin was set.
+
 ## 1.1.1
 
 - Print layout: with the magnetic declination ticked, a diagram of grid, true and magnetic north with the angles between them replaces the north arrow.

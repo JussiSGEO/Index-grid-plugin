@@ -35,7 +35,9 @@ from qgis.core import (
     QgsVectorLayer, QgsVectorLayerSimpleLabeling,
 )
 
-SIZES = [50, 100, 200, 250, 500, 1000, 2000, 5000, 10000]     # square sizes in metres
+# square sizes in metres
+SIZES = [50, 100, 200, 250, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000]
+AUTO_MM = 15.0               # automatic size: the smallest size whose squares are at least this wide on paper
 STYLES = ["Tag", "Boxed", "Dark", "Plain"]                    # label style templates
 HEAVY = {0: "Off", 2: "Every 2nd line", 5: "Every 5th line", 10: "Every 10th line"}
 LABEL_SIZES = {"Small": 9, "Medium": 12, "Large": 15}         # points, on screen
@@ -81,6 +83,14 @@ def size_name(metres):
     if metres >= 1000 and (metres * 10) % 1000 == 0:
         return "%g km" % (metres / 1000.0)
     return "%g m" % metres
+
+
+def auto_size(scale):
+    # the square size that suits a map scale: 500 m at 1:25 000, 5 km at 1:200 000
+    for metres in SIZES:
+        if metres >= AUTO_MM / 1000.0 * scale:
+            return float(metres)
+    return float(SIZES[-1])
 
 
 def column_name(index):
@@ -185,10 +195,11 @@ class PrintDialog(QDialog):
         self.scale.addItems(["Fit the current view", "1:5 000", "1:10 000", "1:15 000", "1:20 000", "1:25 000",
                              "1:50 000", "1:100 000", "1:250 000"])
         form.addRow("Scale", self.scale)
-        self.sizes = sorted(set(SIZES + [size]))
+        # size 0 stands for automatic, which is the first entry and is returned as None
+        self.sizes = [None] + sorted(set(SIZES + ([size] if size > 0 else [])))
         self.squares = QComboBox()
-        self.squares.addItems([size_name(value) for value in self.sizes])
-        self.squares.setCurrentText(size_name(size))
+        self.squares.addItems(["Automatic, from the scale"] + [size_name(value) for value in self.sizes[1:]])
+        self.squares.setCurrentIndex(self.sizes.index(size) if size > 0 else 0)
         form.addRow("Grid squares", self.squares)
         self.dpi = QComboBox()
         self.dpi.setEditable(True)
@@ -236,6 +247,7 @@ class IndexGridPlugin:
         self.last_key = None
         self.visible = {}        # layer kind -> ticked or not, kept across redraws
         self.frame = None        # (x0, y0, step) of the grid on screen: top left corner of AA10 and square size
+        self.drawn_size = 500.0  # the square size of the grid on screen, in metres
 
     # ---------- settings ----------
     # The square size and the look are kept in the QGIS settings.
@@ -248,8 +260,23 @@ class IndexGridPlugin:
         if self.active:
             self.refresh(quiet=False)
 
-    def size(self):
-        return self.setting("size", 500.0)
+    def size_setting(self):
+        # the size chosen in the menu, in metres; 0 stands for automatic
+        return self.setting("size", 0.0)
+
+    def size_for(self, scale, setting=None):
+        # The square size to draw at a map scale. A size chosen by hand is used as it is.
+        # Automatic takes the size from the scale, except with fixed lettering, where it keeps
+        # the size the grid had when the origin was set, so that the indices stay the same.
+        if setting is None:
+            setting = self.size_setting()
+        if setting > 0:
+            return setting
+        if self.fixed():
+            stored = QgsProject.instance().readDoubleEntry("index_grid", "origin_size", 0.0)[0]
+            if stored > 0:
+                return stored
+        return auto_size(scale)
 
     def fixed(self):
         return QgsProject.instance().readEntry("index_grid", "mode", "follow")[0] == "fixed"
@@ -279,10 +306,12 @@ class IndexGridPlugin:
             self.checks.append((item, is_on))
 
         sizes = self.menu.addMenu("Square size")
+        add_choice(sizes, "Automatic", lambda: self.size_setting() == 0, lambda: self.set_setting("size", 0.0))
+        sizes.addSeparator()
         for value in SIZES:
-            add_choice(sizes, size_name(value), lambda v=value: self.size() == v,
+            add_choice(sizes, size_name(value), lambda v=value: self.size_setting() == v,
                        lambda v=value: self.set_setting("size", float(v)))
-        add_choice(sizes, "Other...", lambda: self.size() not in SIZES, self.ask_size)
+        add_choice(sizes, "Other...", lambda: self.size_setting() not in [0] + SIZES, self.ask_size)
 
         lettering = self.menu.addMenu("Lettering")
         add_choice(lettering, "Follows the view", lambda: not self.fixed(), lambda: self.set_mode("follow"))
@@ -370,7 +399,7 @@ class IndexGridPlugin:
 
     def ask_size(self):
         value, accepted = QInputDialog.getDouble(self.iface.mainWindow(), "Index Grid", "Square size in metres",
-                                                 self.size(), 1, 1000000, 0)
+                                                 self.size_for(self.iface.mapCanvas().scale()), 1, 1000000, 0)
         if accepted:
             self.set_setting("size", float(value))
 
@@ -391,11 +420,14 @@ class IndexGridPlugin:
             self.message("The project CRS uses degrees. Change it to a projected CRS first.",
                          Qgis.MessageLevel.Warning)
             return
-        step = self.step(crs, self.size())
+        project = QgsProject.instance()
+        project.removeEntry("index_grid", "origin_size")
+        size = self.size_for(canvas.scale()) if self.size_setting() > 0 else auto_size(canvas.scale())
+        step = self.step(crs, size)
         px = canvas.mapUnitsPerPixel()
         pad_left, pad_top = self.pads()
         x0, y0 = self.view_origin(canvas.extent(), step, pad_left * px, pad_top * px)
-        project = QgsProject.instance()
+        project.writeEntryDouble("index_grid", "origin_size", size)
         project.writeEntryDouble("index_grid", "origin_x", x0)
         project.writeEntryDouble("index_grid", "origin_y", y0)
         project.writeEntry("index_grid", "mode", "fixed")
@@ -558,7 +590,8 @@ class IndexGridPlugin:
                              "Change the project CRS to a projected one, such as ETRS-TM35FIN." % crs.authid(),
                              Qgis.MessageLevel.Critical)
             return
-        size = self.size()
+        size = self.size_for(canvas.scale())
+        self.drawn_size = size
         step = self.step(crs, size)
         extent = canvas.extent()
         px = canvas.mapUnitsPerPixel()
@@ -619,7 +652,7 @@ class IndexGridPlugin:
             if note:
                 self.message(note, Qgis.MessageLevel.Warning)
             else:
-                self.message("%s squares." % size_name(size))
+                self.message("%s squares%s." % (size_name(size), "" if self.size_setting() > 0 else " (automatic)"))
 
     def line_layer(self, name, crs, lines, colour, alpha, width):
         layer = QgsVectorLayer("LineString", name, "memory")
@@ -710,7 +743,7 @@ class IndexGridPlugin:
             self.message("This view has about %d squares, which is too many to save. Zoom in first."
                          % (len(columns) * len(rows)), Qgis.MessageLevel.Warning)
             return
-        name = "Index squares %s" % size_name(self.size())
+        name = "Index squares %s" % size_name(self.drawn_size)
         layer = QgsVectorLayer("Polygon?field=index:string(12)&field=column:string(6)&field=row:integer",
                                name, "memory")
         layer.setCrs(crs)
@@ -746,7 +779,7 @@ class IndexGridPlugin:
     def print_layout(self):
         project = QgsProject.instance()
         dialog = PrintDialog(self.iface.mainWindow(), project.title() or project.baseName() or "Index map",
-                             self.size(), self.setting("subsquares", False))
+                             self.size_setting(), self.setting("subsquares", False))
         if not dialog.exec():
             return
         pdf_path = None
@@ -807,8 +840,7 @@ class IndexGridPlugin:
         words = WORDS.get(language, WORDS["English"])
         style = self.setting("style", "Tag")
         heavy_every = self.setting("heavy", 0)
-        step = self.step(crs, size)
-        units = step / size             # map units in one metre
+        units = self.step(crs, 1.0)     # map units in one metre
         view = canvas.extent()
 
         layout = QgsPrintLayout(project)
@@ -833,6 +865,9 @@ class IndexGridPlugin:
         if scale is None:
             scale = nice_number(max(view.width() / units / (area_w / 1000.0),
                                     view.height() / units / (area_h / 1000.0)))
+        # size None is automatic: the size comes from the scale, or from the fixed origin
+        size = self.size_for(scale, size or 0.0)
+        step = size * units
         on_paper = size / scale * 1000.0          # the side of one square on paper, in millimetres
         if on_paper < 4:
             self.message("%s squares are too small to print at %s. Choose larger squares or a larger scale."
