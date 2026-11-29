@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1
+
+- Print layout: the caption under the north diagram no longer reaches past the edge of the page.
+- Print layout: the sub-squares are drawn only in a square that lies wholly on the sheet.
+
 ## 1.2.0
 
 - New automatic square size, which is the default: the size follows the map scale, for example 500 m at 1:25 000 and 5 km at 1:200 000.

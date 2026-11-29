@@ -58,6 +58,7 @@ WORDS = {
         "range": "Columns %s to %s   |   Rows %s to %s",
         "sub": "Each square divides into four %s sub-squares A, B, C and D, as drawn in square %s on the map. "
                "Example: %s",
+        "sub_plain": "Each square divides into four %s sub-squares A, B, C and D. Example: %s",
         "magnetic": "Magnetic declination %s (%s, %s %d)\nMagnetic north is %s of grid north",
         "east": "east", "west": "west", "not_to_angle": "Not to angle",
         "months": ["January", "February", "March", "April", "May", "June", "July", "August", "September",
@@ -70,8 +71,9 @@ WORDS = {
         "range": "Sarakkeet %s–%s   |   Rivit %s–%s",
         "sub": "Kukin ruutu voidaan jakaa neljään aliruutuun (%s) A, B, C ja D, kuten kartan ruudussa %s. "
                "Esimerkki: %s",
+        "sub_plain": "Kukin ruutu voidaan jakaa neljään aliruutuun (%s) A, B, C ja D. Esimerkki: %s",
         "magnetic": "Magneettinen eranto %s (%s, %s %d)\nMagneettinen pohjoinen on %s karttapohjoisesta",
-        "east": "itään", "west": "länteen", "not_to_angle": "Kulmat eivät ole mittatarkkoja",
+        "east": "itään", "west": "länteen", "not_to_angle": "Ei mittatarkka",
         "months": ["tammikuu", "helmikuu", "maaliskuu", "huhtikuu", "toukokuu", "kesäkuu", "heinäkuu", "elokuu",
                    "syyskuu", "lokakuu", "marraskuu", "joulukuu"],
     },
@@ -952,15 +954,25 @@ class IndexGridPlugin:
                 self.sheet_label(layout, row_name(row), map_x - box_gap - left_w / 2.0, centre_y,
                                  left_w, box_h, style)
 
-        # the sub-squares are drawn in one square near the lower left corner of the map
+        # The sub-squares are drawn in one square near the lower left corner of the map. The square
+        # must lie wholly on the sheet; if no square does, only the legend explains the sub-squares.
         example_square = ""
+        drawn_on_map = False
         if subsquares and last_column >= first_column and last_row >= first_row:
-            column = min(first_column + 1, last_column)
-            row = max(last_row - 1, first_row)
+            whole_columns = (math.ceil((extent.xMinimum() - x0) / step - 1e-6),
+                             math.floor((extent.xMaximum() - x0) / step + 1e-6) - 1)
+            whole_rows = (math.ceil((y0 - extent.yMaximum()) / step - 1e-6),
+                          math.floor((y0 - extent.yMinimum()) / step + 1e-6) - 1)
+            if whole_columns[1] >= whole_columns[0] and whole_rows[1] >= whole_rows[0]:
+                column = min(whole_columns[0] + 1, whole_columns[1])
+                row = max(whole_rows[1] - 1, whole_rows[0])
+                left = map_x + (x0 + column * step - extent.xMinimum()) / step * on_paper
+                top = map_y + (extent.yMaximum() - (y0 - row * step)) / step * on_paper
+                self.subsquare_key(layout, left, top, on_paper, False)
+                drawn_on_map = True
+            else:
+                column, row = first_column, first_row
             example_square = column_name(column) + row_name(row)
-            left = map_x + (x0 + column * step - extent.xMinimum()) / step * on_paper
-            top = map_y + (extent.yMaximum() - (y0 - row * step)) / step * on_paper
-            self.subsquare_key(layout, left, top, on_paper, False)
 
         if legend:
             def named(metres):
@@ -992,7 +1004,11 @@ class IndexGridPlugin:
                     half_size = "%s × %s" % (half_size, half_size)
                 key_x = area_x + area_w * 0.43
                 self.subsquare_key(layout, key_x, strip_y + 3, 13, True)
-                self.layout_label(layout, words["sub"] % (half_size, example_square, example_square + "A"),
+                if drawn_on_map:
+                    sub_text = words["sub"] % (half_size, example_square, example_square + "A")
+                else:
+                    sub_text = words["sub_plain"] % (half_size, example_square + "A")
+                self.layout_label(layout, sub_text,
                                   key_x + 15, strip_y + 2.5, area_w * 0.25 - 15, strip - 3, 7.5, False)
             segment = nice_number(0.02 * scale)      # two segments, together 40 to 50 mm long
             bar = QgsLayoutItemScaleBar(layout)
@@ -1107,7 +1123,7 @@ class IndexGridPlugin:
                 value = value.replace(".", ",")
             self.layout_label(layout, value, base_x + 11.4 * math.sin(between) - 4,
                               base_y - 11.4 * math.cos(between) - 1.5, 8, 3, 5.5, False, BLACK, centre_align)
-        self.layout_label(layout, words["not_to_angle"], base_x - 22, base_y + 1.2, 44, 3.4, 5.5, False, BLACK,
+        self.layout_label(layout, words["not_to_angle"], base_x - 14, base_y + 1.2, 28, 3.4, 5.5, False, BLACK,
                           centre_align)
 
     def sheet_label(self, layout, text, centre_x, centre_y, w, h, style):
