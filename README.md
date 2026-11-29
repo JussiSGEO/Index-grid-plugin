@@ -17,11 +17,11 @@ The menu beside the button holds the settings.
 - **Sub-squares A to D**: each square divides into four quarters, A and B on top and C and D below, which gives references such as AD23A.
 - **Save squares as layer**: makes an ordinary polygon layer of the squares in view, with the index, column and row as attributes.
 
-**Index grid print layout** builds a print layout of the current view with the grid. You choose the paper size, orientation, scale, square size and resolution. The labels are drawn outside the map frame. An optional legend, in English or Finnish, gives the scale, a scale bar, the square size, the columns and rows on the sheet and the coordinate system. Three more options add a sub-square key, snap the map frame to whole squares, and state the magnetic declination. The layout can be saved as a PDF file at once.
+**Index grid print layout** builds a print layout of the current view with the grid. You choose the paper size, orientation, scale, square size and resolution. The labels are drawn outside the map frame. An optional legend, in English or Finnish, gives the scale, a scale bar, the square size, the columns and rows on the sheet and the coordinate system. Three more options add a sub-square key, snap the map frame to whole squares, and state the magnetic declination, with a small diagram of grid, true and magnetic north. The layout can be saved as a PDF file at once.
 
 ## Installation
 
-Download the latest zip file from the [dist](dist) folder of this repository; the current one is [index_grid_1.1.0.zip](dist/index_grid_1.1.0.zip). In QGIS, open Plugins > Manage and Install Plugins > Install from ZIP, select the file and press Install Plugin.
+Download the latest zip file from the [dist](dist) folder of this repository; the current one is [index_grid_1.1.1.zip](dist/index_grid_1.1.1.zip). In QGIS, open Plugins > Manage and Install Plugins > Install from ZIP, select the file and press Install Plugin.
 
 The plugin needs QGIS 3.40 or newer and nothing else. It has been tested on QGIS 4.0.
 

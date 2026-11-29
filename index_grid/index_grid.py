@@ -57,7 +57,7 @@ WORDS = {
         "sub": "Each square divides into four %s sub-squares A, B, C and D, as drawn in square %s on the map. "
                "Example: %s",
         "magnetic": "Magnetic declination %s (%s, %s %d)\nMagnetic north is %s of grid north",
-        "east": "east", "west": "west",
+        "east": "east", "west": "west", "not_to_angle": "Not to angle",
         "months": ["January", "February", "March", "April", "May", "June", "July", "August", "September",
                    "October", "November", "December"],
     },
@@ -69,7 +69,7 @@ WORDS = {
         "sub": "Kukin ruutu voidaan jakaa neljään aliruutuun (%s) A, B, C ja D, kuten kartan ruudussa %s. "
                "Esimerkki: %s",
         "magnetic": "Magneettinen eranto %s (%s, %s %d)\nMagneettinen pohjoinen on %s karttapohjoisesta",
-        "east": "itään", "west": "länteen",
+        "east": "itään", "west": "länteen", "not_to_angle": "Kulmat eivät ole mittatarkkoja",
         "months": ["tammikuu", "helmikuu", "maaliskuu", "huhtikuu", "toukokuu", "kesäkuu", "heinäkuu", "elokuu",
                    "syyskuu", "lokakuu", "marraskuu", "joulukuu"],
     },
@@ -945,7 +945,8 @@ class IndexGridPlugin:
             if note:
                 lines.append(note)
             if magnetic:
-                lines.append(self.magnetic_note(crs, extent.center(), words, language))
+                convergence, from_true = self.norths(crs, extent.center())
+                lines.append(self.magnetic_note(convergence, from_true, words, language))
             strip_y = page_h - margin - strip
             self.layout_label(layout, title, area_x, strip_y, area_w * 0.42, 6, 13, True)
             self.layout_label(layout, "\n".join(lines), area_x, strip_y + 6, area_w * 0.42, strip - 6, 7.5, False)
@@ -975,14 +976,19 @@ class IndexGridPlugin:
             bar.setHeight(2.2)
             bar.update()
             layout.addLayoutItem(bar)
-            bar.attemptMove(QgsLayoutPoint(area_x + area_w * 0.71, strip_y + 4, Qgis.LayoutUnit.Millimeters))
-            # the arrow points to true north, which can differ a little from straight up
-            arrow = QgsLayoutItemPicture(layout)
-            arrow.setPicturePath(":/images/north_arrows/layout_default_north_arrow.svg")
-            arrow.attemptSetSceneRect(QRectF(area_x + area_w - 10, strip_y + 1, 10, strip - 2))
-            arrow.setLinkedMap(map_item)
-            arrow.setNorthMode(QgsLayoutItemPicture.NorthMode.TrueNorth)
-            layout.addLayoutItem(arrow)
+            bar.attemptMove(QgsLayoutPoint(area_x + area_w * 0.69, strip_y + 4, Qgis.LayoutUnit.Millimeters))
+            if magnetic:
+                # a diagram of grid, true and magnetic north with the angles between them
+                self.north_diagram(layout, area_x + area_w - 15, strip_y + strip - 6, convergence, from_true,
+                                   words, language)
+            else:
+                # the arrow points to true north, which can differ a little from straight up
+                arrow = QgsLayoutItemPicture(layout)
+                arrow.setPicturePath(":/images/north_arrows/layout_default_north_arrow.svg")
+                arrow.attemptSetSceneRect(QRectF(area_x + area_w - 10, strip_y + 1, 10, strip - 2))
+                arrow.setLinkedMap(map_item)
+                arrow.setNorthMode(QgsLayoutItemPicture.NorthMode.TrueNorth)
+                layout.addLayoutItem(arrow)
 
         # a name that is not taken yet
         manager = project.layoutManager()
@@ -1004,30 +1010,70 @@ class IndexGridPlugin:
                 self.message("The PDF could not be saved.", Qgis.MessageLevel.Warning)
         return layout
 
-    def magnetic_note(self, crs, centre, words, language):
-        # The magnetic declination at the middle of the sheet today, from the World Magnetic Model,
-        # and the angle from grid north (straight up on the sheet) to magnetic north.
-        # Angles are clockwise, so east is positive.
+    def norths(self, crs, centre):
+        # Two angles at the middle of the sheet, clockwise, so east is positive:
+        # true north seen from grid north (straight up on the sheet), and magnetic north seen
+        # from true north today, which is the magnetic declination from the World Magnetic Model.
         project = QgsProject.instance()
         wgs = QgsCoordinateReferenceSystem("EPSG:4326")
         here = QgsCoordinateTransform(crs, wgs, project).transform(centre)
         up = QgsCoordinateTransform(wgs, crs, project).transform(QgsPointXY(here.x(), here.y() + 0.01))
-        # true north seen from grid north
         convergence = math.degrees(math.atan2(up.x() - centre.x(), up.y() - centre.y()))
-        today = datetime.date.today()
-        year = decimal_year(today)
-        from_true = declination(here.y(), here.x(), year)
-        from_grid = convergence + from_true
+        year = decimal_year(datetime.date.today())
         if year >= WMM_VALID_UNTIL:
             self.message("The magnetic model in this plugin has expired. Check the declination from another source.",
                          Qgis.MessageLevel.Warning)
+        return convergence, declination(here.y(), here.x(), year)
+
+    def magnetic_note(self, convergence, from_true, words, language):
+        # the two legend lines about magnetic north
+        today = datetime.date.today()
 
         def angle(value):
             text = "%.1f° %s" % (abs(value), words["east"] if value >= 0 else words["west"])
             return text.replace(".", ",") if language == "Finnish" else text
 
         return words["magnetic"] % (angle(from_true), WMM_NAME, words["months"][today.month - 1], today.year,
-                                    angle(from_grid))
+                                    angle(convergence + from_true))
+
+    def north_diagram(self, layout, base_x, base_y, convergence, from_true, words, language):
+        # Three lines from one point: grid north (GN), true north (TN) and magnetic north (MN),
+        # in their true order from west to east. They are spread evenly so that all can be read,
+        # and the real angle is written between each pair of neighbours.
+        centre_align = Qt.AlignmentFlag.AlignHCenter
+        length = 14.0
+        spread = 24            # degrees between neighbouring lines as drawn
+        pen = QgsLineSymbol.createSimple({"color": "0,0,0,255", "width": "0.25"})
+        dashed = QgsLineSymbol.createSimple({"color": "0,0,0,255", "width": "0.15", "use_custom_dash": "1",
+                                             "customdash": "0.8;0.4"})
+        norths = sorted([(0.0, "GN"), (convergence, "TN"), (convergence + from_true, "MN")])
+        grid_place = [name for angle, name in norths].index("GN")
+        for place, (angle, name) in enumerate(norths):
+            drawn = math.radians((place - grid_place) * spread)
+            end_x = base_x + length * math.sin(drawn)
+            end_y = base_y - length * math.cos(drawn)
+            line = QgsLayoutItemPolyline(QPolygonF([QPointF(base_x, base_y), QPointF(end_x, end_y)]), layout)
+            line.setSymbol(pen.clone())
+            layout.addLayoutItem(line)
+            shift = 3.0 * (place - grid_place)
+            self.layout_label(layout, name, end_x - 4 + shift, end_y - 3.6, 8, 3.2, 6.5, True, BLACK, centre_align)
+        for place in range(len(norths) - 1):
+            first = (place - grid_place) * spread
+            points = []
+            for part in range(7):
+                drawn = math.radians(first + spread * part / 6.0)
+                points.append(QPointF(base_x + 9.0 * math.sin(drawn), base_y - 9.0 * math.cos(drawn)))
+            arc = QgsLayoutItemPolyline(QPolygonF(points), layout)
+            arc.setSymbol(dashed.clone())
+            layout.addLayoutItem(arc)
+            between = math.radians(first + spread / 2.0)
+            value = "%.1f°" % (norths[place + 1][0] - norths[place][0])
+            if language == "Finnish":
+                value = value.replace(".", ",")
+            self.layout_label(layout, value, base_x + 11.4 * math.sin(between) - 4,
+                              base_y - 11.4 * math.cos(between) - 1.5, 8, 3, 5.5, False, BLACK, centre_align)
+        self.layout_label(layout, words["not_to_angle"], base_x - 22, base_y + 1.2, 44, 3.4, 5.5, False, BLACK,
+                          centre_align)
 
     def sheet_label(self, layout, text, centre_x, centre_y, w, h, style):
         # one label of the print: a box in the chosen style with the text in its middle

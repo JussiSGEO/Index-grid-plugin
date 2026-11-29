@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.1
+
+- Print layout: with the magnetic declination ticked, a diagram of grid, true and magnetic north with the angles between them replaces the north arrow.
+
 ## 1.1.0
 
 - Print layout: the legend can state the magnetic declination and the angle from grid north to magnetic north, calculated with the World Magnetic Model (WMM2025) for the middle of the sheet and the current date.
