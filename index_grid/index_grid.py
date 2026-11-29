@@ -1,0 +1,1031 @@
+# Index Grid, a QGIS plugin
+# Copyright (C) 2026 Jussi Mattila
+#
+# This program is free software; you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation; either version 2 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details (file LICENSE).
+#
+# Index Grid: draws a rectangular grid in the project CRS for the current map view,
+# with letters (AA, AB, ...) along the top edge and numbers (10, 11, ...) down the left edge.
+import math
+import os
+
+from qgis.PyQt.QtCore import Qt, QPointF, QRectF, QSizeF, QTimer
+from qgis.PyQt.QtGui import QAction, QColor, QFont, QIcon, QPolygonF
+from qgis.PyQt.QtWidgets import (
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QInputDialog, QLabel,
+    QLineEdit, QMenu, QToolButton,
+)
+from qgis.core import (
+    Qgis, QgsDistanceArea, QgsFeature, QgsFillSymbol, QgsGeometry, QgsLayoutExporter, QgsLayoutItemLabel,
+    QgsLayoutItemMap, QgsLayoutItemMapGrid, QgsLayoutItemPage, QgsLayoutItemPicture, QgsLayoutItemPolyline,
+    QgsLayoutItemScaleBar, QgsLayoutItemShape, QgsLayoutMeasurement, QgsLayoutPoint, QgsLineSymbol,
+    QgsNullSymbolRenderer,
+    QgsPalLayerSettings, QgsPointXY, QgsPrintLayout, QgsProject, QgsRectangle, QgsSettings,
+    QgsSingleSymbolRenderer, QgsTextBackgroundSettings, QgsTextBufferSettings, QgsTextFormat, QgsUnitTypes,
+    QgsVectorLayer, QgsVectorLayerSimpleLabeling,
+)
+
+SIZES = [50, 100, 200, 250, 500, 1000, 2000, 5000, 10000]     # square sizes in metres
+STYLES = ["Tag", "Boxed", "Dark", "Plain"]                    # label style templates
+HEAVY = {0: "Off", 2: "Every 2nd line", 5: "Every 5th line", 10: "Every 10th line"}
+LABEL_SIZES = {"Small": 9, "Medium": 12, "Large": 15}         # points, on screen
+FIRST_ROW = 10               # the number of the first row
+MIN_PIXELS = 8               # squares smaller than this on screen are not drawn
+MAX_SQUARES = 20000          # refuse to save more squares than this
+GROUP_NAME = "Index grid"
+NAVY = QColor(20, 40, 90)
+BLACK = QColor(0, 0, 0)
+WHITE = QColor(255, 255, 255)
+
+# the words of the printed legend, in English and in Finnish
+WORDS = {
+    "English": {
+        "scale": "Scale %s",
+        "grid": "Index grid, %s squares",
+        "heavy": ", heavy lines every %s",
+        "range": "Columns %s to %s   |   Rows %s to %s",
+        "sub": "Each square divides into four %s sub-squares A, B, C and D, as drawn in square %s on the map. "
+               "Example: %s",
+    },
+    "Finnish": {
+        "scale": "Mittakaava %s",
+        "grid": "Indeksiruudukko, ruudut %s",
+        "heavy": ", vahvennettu viiva %s välein",
+        "range": "Sarakkeet %s–%s   |   Rivit %s–%s",
+        "sub": "Kukin ruutu voidaan jakaa neljään aliruutuun (%s) A, B, C ja D, kuten kartan ruudussa %s. "
+               "Esimerkki: %s",
+    },
+}
+
+
+def size_name(metres):
+    # 500 becomes "500 m" and 2000 becomes "2 km"
+    if metres >= 1000 and (metres * 10) % 1000 == 0:
+        return "%g km" % (metres / 1000.0)
+    return "%g m" % metres
+
+
+def column_name(index):
+    # 0 is AA, 1 is AB, 26 is BA. After ZZ come AAA, AAB and so on.
+    # Columns to the left of the origin (fixed lettering only) get a minus sign.
+    sign = ""
+    if index < 0:
+        sign = "-"
+        index = -index - 1
+    if index < 676:
+        return sign + chr(65 + index // 26) + chr(65 + index % 26)
+    index = index - 676
+    return sign + chr(65 + (index // 676) % 26) + chr(65 + (index // 26) % 26) + chr(65 + index % 26)
+
+
+def row_name(index):
+    return str(FIRST_ROW + index)
+
+
+def nice_number(value):
+    # the first of 1, 2, 2.5 or 5 times a power of ten that is not below the value
+    power = 10 ** math.floor(math.log10(value))
+    for step in (1, 2, 2.5, 5, 10):
+        if step * power >= value:
+            return step * power
+    return 10 * power
+
+
+def scale_text(scale):
+    # 25000 becomes "1:25 000"
+    return "1:" + "{:,}".format(int(round(scale))).replace(",", " ")
+
+
+def colour_text(colour):
+    # a QColor written the way symbol properties expect it: red,green,blue,alpha
+    return "%d,%d,%d,%d" % (colour.red(), colour.green(), colour.blue(), colour.alpha())
+
+
+def line_colour(style):
+    # navy lines with the navy label styles, black lines with the black ones
+    return NAVY if style in ("Tag", "Dark") else BLACK
+
+
+def style_colours(style):
+    # text colour, box fill, box outline and corner radius (mm) of a label style; Plain has no box
+    if style == "Boxed":
+        return BLACK, WHITE, BLACK, 0.0
+    if style == "Dark":
+        return WHITE, QColor(20, 40, 90, 240), QColor(20, 40, 90, 240), 1.0
+    if style == "Plain":
+        return BLACK, None, None, 0.0
+    return NAVY, QColor(255, 255, 255, 230), QColor(20, 40, 90, 130), 1.0
+
+
+def text_format(style, size):
+    # the look of a label on screen in one of the four style templates
+    text = QgsTextFormat()
+    font = QFont()
+    font.setBold(True)
+    text.setFont(font)
+    text.setSize(size)
+    if style == "Plain":
+        text.setColor(BLACK)
+        buffer = QgsTextBufferSettings()
+        buffer.setEnabled(True)
+        buffer.setSize(1.0)
+        buffer.setColor(WHITE)
+        text.setBuffer(buffer)
+        return text
+    text_colour, fill, stroke, radius = style_colours(style)
+    text.setColor(text_colour)
+    background = QgsTextBackgroundSettings()
+    background.setEnabled(True)
+    background.setType(QgsTextBackgroundSettings.ShapeType.ShapeRectangle)
+    background.setSizeType(QgsTextBackgroundSettings.SizeType.SizeBuffer)
+    background.setSize(QSizeF(1.0, 0.5))
+    background.setRadii(QSizeF(radius, radius))
+    background.setFillSymbol(QgsFillSymbol.createSimple({
+        "color": colour_text(fill), "outline_color": colour_text(stroke), "outline_width": "0.15"}))
+    text.setBackground(background)
+    return text
+
+
+class PrintDialog(QDialog):
+    # the options asked before a print layout is made
+    def __init__(self, parent, default_title, size, subsquares):
+        super().__init__(parent)
+        self.setWindowTitle("Index grid print layout")
+        form = QFormLayout(self)
+        self.title = QLineEdit(default_title)
+        self.title.setMinimumWidth(320)
+        form.addRow("Title", self.title)
+        self.paper = QComboBox()
+        self.paper.addItems(["A4", "A3", "A2", "A1", "A0", "Letter", "Legal"])
+        self.paper.setCurrentText("A3")
+        form.addRow("Paper size", self.paper)
+        self.orientation = QComboBox()
+        self.orientation.addItems(["Landscape", "Portrait"])
+        form.addRow("Orientation", self.orientation)
+        self.scale = QComboBox()
+        self.scale.setEditable(True)
+        self.scale.addItems(["Fit the current view", "1:5 000", "1:10 000", "1:15 000", "1:20 000", "1:25 000",
+                             "1:50 000", "1:100 000", "1:250 000"])
+        form.addRow("Scale", self.scale)
+        self.sizes = sorted(set(SIZES + [size]))
+        self.squares = QComboBox()
+        self.squares.addItems([size_name(value) for value in self.sizes])
+        self.squares.setCurrentText(size_name(size))
+        form.addRow("Grid squares", self.squares)
+        self.dpi = QComboBox()
+        self.dpi.setEditable(True)
+        self.dpi.addItems(["150", "300", "600"])
+        self.dpi.setCurrentText("300")
+        form.addRow("Resolution (dpi)", self.dpi)
+        self.legend = QCheckBox("Add a legend with the scale and grid details")
+        self.legend.setChecked(True)
+        form.addRow("", self.legend)
+        self.language = QComboBox()
+        self.language.addItems(["English", "Finnish"])
+        form.addRow("Legend language", self.language)
+        self.subsquares = QCheckBox("Add the sub-square key (A, B, C, D) to the legend")
+        self.subsquares.setChecked(subsquares)
+        form.addRow("", self.subsquares)
+        self.snap = QCheckBox("Snap the map frame to whole squares")
+        form.addRow("", self.snap)
+        self.pdf = QCheckBox("Also save the map as a PDF file")
+        form.addRow("", self.pdf)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def chosen_scale(self):
+        # None means fit the current view; otherwise the number after "1:"
+        digits = "".join(ch for ch in self.scale.currentText().split(":")[-1] if ch.isdigit())
+        return float(digits) if digits and float(digits) > 0 else None
+
+    def chosen_size(self):
+        return self.sizes[self.squares.currentIndex()]
+
+    def chosen_dpi(self):
+        digits = "".join(ch for ch in self.dpi.currentText() if ch.isdigit())
+        return min(max(int(digits), 50), 1200) if digits else 300
+
+
+class IndexGridPlugin:
+    def __init__(self, iface):
+        self.iface = iface
+        self.active = False      # True while the grid is switched on
+        self.busy = False
+        self.last_key = None
+        self.visible = {}        # layer kind -> ticked or not, kept across redraws
+        self.frame = None        # (x0, y0, step) of the grid on screen: top left corner of AA10 and square size
+
+    # ---------- settings ----------
+    # The square size and the look are kept in the QGIS settings.
+    # The lettering mode and the fixed origin belong to the project.
+    def setting(self, name, default):
+        return QgsSettings().value("index_grid/" + name, default, type=type(default))
+
+    def set_setting(self, name, value):
+        QgsSettings().setValue("index_grid/" + name, value)
+        if self.active:
+            self.refresh(quiet=False)
+
+    def size(self):
+        return self.setting("size", 500.0)
+
+    def fixed(self):
+        return QgsProject.instance().readEntry("index_grid", "mode", "follow")[0] == "fixed"
+
+    def fixed_origin(self):
+        project = QgsProject.instance()
+        x, found_x = project.readDoubleEntry("index_grid", "origin_x", 0.0)
+        y, found_y = project.readDoubleEntry("index_grid", "origin_y", 0.0)
+        return (x, y) if found_x and found_y else None
+
+    # ---------- toolbar and menu ----------
+    def initGui(self):
+        window = self.iface.mainWindow()
+        folder = os.path.dirname(__file__)
+        self.action = QAction(QIcon(os.path.join(folder, "icon.svg")), "Index grid", window)
+        self.action.setToolTip("Switch the index grid on or off")
+        self.action.setCheckable(True)
+        self.action.triggered.connect(lambda checked=False: self.toggle())
+
+        self.menu = QMenu(window)
+        self.checks = []          # (menu item, function that says whether it is ticked)
+
+        def add_choice(menu, text, is_on, on_click):
+            item = menu.addAction(text)
+            item.setCheckable(True)
+            item.triggered.connect(lambda checked=False: on_click())
+            self.checks.append((item, is_on))
+
+        sizes = self.menu.addMenu("Square size")
+        for value in SIZES:
+            add_choice(sizes, size_name(value), lambda v=value: self.size() == v,
+                       lambda v=value: self.set_setting("size", float(v)))
+        add_choice(sizes, "Other...", lambda: self.size() not in SIZES, self.ask_size)
+
+        lettering = self.menu.addMenu("Lettering")
+        add_choice(lettering, "Follows the view", lambda: not self.fixed(), lambda: self.set_mode("follow"))
+        add_choice(lettering, "Fixed to the ground", self.fixed, lambda: self.set_mode("fixed"))
+        lettering.addSeparator()
+        item = lettering.addAction("Set the origin from this view")
+        item.triggered.connect(lambda checked=False: self.set_origin())
+
+        styles = self.menu.addMenu("Label style")
+        for name in STYLES:
+            add_choice(styles, name, lambda n=name: self.setting("style", "Tag") == n,
+                       lambda n=name: self.set_setting("style", n))
+        label_sizes = self.menu.addMenu("Label size")
+        for name in LABEL_SIZES:
+            add_choice(label_sizes, name, lambda n=name: self.setting("label_size", "Medium") == n,
+                       lambda n=name: self.set_setting("label_size", n))
+        heavy = self.menu.addMenu("Heavier lines")
+        for count, name in HEAVY.items():
+            add_choice(heavy, name, lambda c=count: self.setting("heavy", 0) == c,
+                       lambda c=count: self.set_setting("heavy", c))
+        add_choice(self.menu, "Sub-squares A to D", lambda: self.setting("subsquares", False),
+                   lambda: self.set_setting("subsquares", not self.setting("subsquares", False)))
+        self.menu.addSeparator()
+        item = self.menu.addAction("Save squares as layer")
+        item.triggered.connect(lambda checked=False: self.save_squares())
+        item = self.menu.addAction("Remove the grid")
+        item.triggered.connect(lambda checked=False: self.remove_grid())
+        self.menu.aboutToShow.connect(self.sync_menu)
+
+        self.button = QToolButton()
+        self.button.setDefaultAction(self.action)
+        self.button.setMenu(self.menu)
+        self.button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.toolbar_action = self.iface.addToolBarWidget(self.button)
+        self.iface.addPluginToMenu("Index Grid", self.action)
+
+        self.print_action = QAction(QIcon(os.path.join(folder, "icon_print.svg")), "Index grid print layout", window)
+        self.print_action.setToolTip("Make a print layout of this view with the index grid")
+        self.print_action.triggered.connect(lambda checked=False: self.print_layout())
+        self.iface.addToolBarIcon(self.print_action)
+        self.iface.addPluginToMenu("Index Grid", self.print_action)
+
+        # the index of the square under the mouse, shown in the status bar while the grid is on
+        self.status = QLabel("")
+        self.status.setMinimumWidth(110)
+        self.status.setVisible(False)
+        window.statusBar().addPermanentWidget(self.status)
+        self.iface.mapCanvas().xyCoordinates.connect(self.on_mouse)
+
+        # redraw a moment after the user stops panning or zooming
+        self.timer = QTimer()
+        self.timer.setSingleShot(True)
+        self.timer.setInterval(350)
+        self.timer.timeout.connect(self.on_timer)
+        self.iface.mapCanvas().extentsChanged.connect(self.on_extent_changed)
+
+    def unload(self):
+        canvas = self.iface.mapCanvas()
+        canvas.extentsChanged.disconnect(self.on_extent_changed)
+        canvas.xyCoordinates.disconnect(self.on_mouse)
+        self.timer.stop()
+        self.iface.mainWindow().statusBar().removeWidget(self.status)
+        self.status.deleteLater()
+        self.iface.removeToolBarIcon(self.toolbar_action)
+        self.iface.removeToolBarIcon(self.print_action)
+        self.iface.removePluginMenu("Index Grid", self.action)
+        self.iface.removePluginMenu("Index Grid", self.print_action)
+
+    def sync_menu(self):
+        # tick the menu items that match the current settings
+        for item, is_on in self.checks:
+            item.setChecked(bool(is_on()))
+
+    def message(self, text, level=Qgis.MessageLevel.Info):
+        self.iface.messageBar().pushMessage("Index Grid", text, level=level, duration=8)
+
+    def toggle(self):
+        if self.active:
+            self.remove_grid()
+        else:
+            self.active = True
+            self.refresh(quiet=False)
+        self.action.setChecked(self.active)
+
+    def ask_size(self):
+        value, accepted = QInputDialog.getDouble(self.iface.mainWindow(), "Index Grid", "Square size in metres",
+                                                 self.size(), 1, 1000000, 0)
+        if accepted:
+            self.set_setting("size", float(value))
+
+    def set_mode(self, mode):
+        project = QgsProject.instance()
+        project.writeEntry("index_grid", "mode", mode)
+        if mode == "fixed" and self.fixed_origin() is None:
+            self.set_origin()
+            return
+        if self.active:
+            self.refresh(quiet=False)
+
+    def set_origin(self):
+        # the top left square of the view becomes AA10, and stays there until this is used again
+        canvas = self.iface.mapCanvas()
+        crs = canvas.mapSettings().destinationCrs()
+        if crs.isGeographic():
+            self.message("The project CRS uses degrees. Change it to a projected CRS first.",
+                         Qgis.MessageLevel.Warning)
+            return
+        step = self.step(crs, self.size())
+        px = canvas.mapUnitsPerPixel()
+        pad_left, pad_top = self.pads()
+        x0, y0 = self.view_origin(canvas.extent(), step, pad_left * px, pad_top * px)
+        project = QgsProject.instance()
+        project.writeEntryDouble("index_grid", "origin_x", x0)
+        project.writeEntryDouble("index_grid", "origin_y", y0)
+        project.writeEntry("index_grid", "mode", "fixed")
+        self.message("The origin is set: the top left square of this view is %s%s. Save the project to keep it."
+                     % (column_name(0), row_name(0)))
+        if self.active:
+            self.refresh(quiet=True)
+
+    # ---------- following the view ----------
+    def view_key(self):
+        canvas = self.iface.mapCanvas()
+        return (canvas.extent().toString(3), canvas.mapSettings().destinationCrs().authid())
+
+    def on_extent_changed(self):
+        if self.active and not self.busy:
+            self.timer.start()
+
+    def on_timer(self):
+        if self.active and self.view_key() != self.last_key:
+            self.refresh(quiet=True)
+
+    def on_mouse(self, point):
+        if not self.active or self.frame is None:
+            return
+        self.status.setText(self.index_at(point.x(), point.y()))
+
+    def index_at(self, x, y):
+        # the index of the square at a map position, for example AD23, or AD23A with sub-squares
+        x0, y0, step = self.frame
+        column = math.floor((x - x0) / step)
+        row = math.floor((y0 - y) / step)
+        if (column < 0 or row < 0) and not self.fixed():
+            return ""
+        text = "Index  " + column_name(column) + row_name(row)
+        if self.setting("subsquares", False):
+            right = (x - x0) / step - column >= 0.5
+            lower = (y0 - y) / step - row >= 0.5
+            text += "CD"[right] if lower else "AB"[right]
+        return text
+
+    # ---------- geometry helpers ----------
+    def step(self, crs, size):
+        # the square size in the map units of the CRS (the same number for a CRS in metres)
+        return size * QgsUnitTypes.fromUnitToUnitFactor(Qgis.DistanceUnit.Meters, crs.mapUnits())
+
+    def pads(self):
+        # room in pixels kept free at the left and top of the view for the row and column labels
+        factor = LABEL_SIZES.get(self.setting("label_size", "Medium"), 12) / 12.0
+        return 50 * factor, 32 * factor
+
+    def view_origin(self, extent, step, pad_left, pad_top):
+        # The top left corner of square AA10 when the lettering follows the view:
+        # the first column and the first row whose centre is inside the view, clear of the pads.
+        column = math.ceil((extent.xMinimum() + pad_left) / step - 0.5)
+        row = math.floor((extent.yMaximum() - pad_top) / step + 0.5)
+        return column * step, row * step
+
+    def ground_size(self, crs, centre, step):
+        # how long one side of a square really is on the ground, in metres, at the middle of the view
+        measure = QgsDistanceArea()
+        measure.setSourceCrs(crs, QgsProject.instance().transformContext())
+        measure.setEllipsoid("WGS84")
+        length = measure.measureLine(QgsPointXY(centre.x() - step / 2, centre.y()),
+                                     QgsPointXY(centre.x() + step / 2, centre.y()))
+        return measure.convertLengthMeasurement(length, Qgis.DistanceUnit.Meters)
+
+    def crs_note(self, crs, centre, step, size):
+        # a warning text when the CRS stretches distances, otherwise an empty text
+        try:
+            true_size = self.ground_size(crs, centre, step)
+        except Exception:
+            return ""
+        if abs(true_size - size) / size <= 0.02:
+            return ""
+        return ("The project CRS (%s) stretches distances. A %s square here measures about %s on the ground."
+                % (crs.authid(), size_name(size), size_name(float("%.2g" % true_size))))
+
+    # ---------- layers ----------
+    def remove_layers(self):
+        project = QgsProject.instance()
+        root = project.layerTreeRoot()
+        for layer in list(project.mapLayers().values()):
+            if layer.customProperty("index_grid") == "auto":
+                # note whether the layer was ticked, so that the next redraw keeps it that way
+                node = root.findLayer(layer.id())
+                kind = layer.customProperty("index_kind")
+                if node is not None and kind:
+                    self.visible[kind] = node.itemVisibilityChecked()
+                project.removeMapLayer(layer.id())
+
+    def put_layer(self, group, kind, layer, on_top):
+        # Show a freshly built grid layer. If the layer is already in the project, only its contents
+        # and its look are replaced, which keeps the layer list steady and the user's ticks intact.
+        project = QgsProject.instance()
+        old = None
+        for candidate in project.mapLayers().values():
+            if candidate.customProperty("index_grid") == "auto" and candidate.customProperty("index_kind") == kind:
+                old = candidate
+                break
+        if old is not None and old.providerType() == "memory" and old.crs() == layer.crs():
+            provider = old.dataProvider()
+            provider.truncate()
+            provider.addFeatures(list(layer.getFeatures()))
+            old.updateExtents()
+            old.setRenderer(layer.renderer().clone())
+            if layer.labeling() is not None:
+                old.setLabeling(layer.labeling().clone())
+            old.triggerRepaint()
+            return
+        if old is not None:
+            project.removeMapLayer(old.id())
+        layer.setCustomProperty("index_kind", kind)
+        project.addMapLayer(layer, False)
+        node = group.insertLayer(0, layer) if on_top else group.addLayer(layer)
+        if node is not None and not self.visible.get(kind, True):
+            node.setItemVisibilityChecked(False)
+
+    def remove_grid(self):
+        self.active = False
+        self.frame = None
+        self.action.setChecked(False)
+        self.status.setText("")
+        self.status.setVisible(False)
+        self.remove_layers()
+        # take the empty group away as well
+        root = QgsProject.instance().layerTreeRoot()
+        group = root.findGroup(GROUP_NAME)
+        while group is not None and len(group.children()) == 0:
+            root.removeChildNode(group)
+            group = root.findGroup(GROUP_NAME)
+        self.iface.mapCanvas().refresh()
+
+    def hide_grid(self):
+        # nothing can be drawn in this view, and an old grid must not stay behind
+        self.frame = None
+        self.status.setText("")
+        self.remove_layers()
+        self.iface.mapCanvas().refresh()
+
+    # ---------- drawing the grid on screen ----------
+    def refresh(self, quiet=False):
+        if self.busy:
+            return
+        self.busy = True
+        try:
+            self.build(quiet)
+        finally:
+            self.busy = False
+            self.last_key = self.view_key()
+
+    def build(self, quiet):
+        project = QgsProject.instance()
+        canvas = self.iface.mapCanvas()
+        crs = canvas.mapSettings().destinationCrs()
+        self.status.setVisible(True)
+        if crs.isGeographic():
+            self.hide_grid()
+            if not quiet:
+                self.message("The project CRS (%s) uses degrees, so a grid in metres can't be drawn. "
+                             "Change the project CRS to a projected one, such as ETRS-TM35FIN." % crs.authid(),
+                             Qgis.MessageLevel.Critical)
+            return
+        size = self.size()
+        step = self.step(crs, size)
+        extent = canvas.extent()
+        px = canvas.mapUnitsPerPixel()
+        if px <= 0 or step / px < MIN_PIXELS:
+            self.hide_grid()
+            text = "%s squares are too small to draw at this zoom. Zoom in or choose a larger size." % size_name(size)
+            if quiet:
+                self.iface.mainWindow().statusBar().showMessage("Index Grid: " + text, 6000)
+            else:
+                self.message(text, Qgis.MessageLevel.Warning)
+            return
+
+        # where the squares sit: the lines are at anchor + whole steps, and (x0, y0) is the corner of AA10
+        pad_left, pad_top = self.pads()
+        origin = self.fixed_origin() if self.fixed() else None
+        if origin is not None:
+            x0, y0 = origin
+            anchor_x, anchor_y = origin
+        else:
+            x0, y0 = self.view_origin(extent, step, pad_left * px, pad_top * px)
+            anchor_x, anchor_y = 0.0, 0.0
+        self.frame = (x0, y0, step)
+
+        style = self.setting("style", "Tag")
+        heavy_every = self.setting("heavy", 0)
+        label_size = LABEL_SIZES.get(self.setting("label_size", "Medium"), 12)
+
+        # grid lines, a little longer than the view so that panning does not show their ends
+        thin = []
+        heavy = []
+        first = math.floor((extent.xMinimum() - anchor_x) / step)
+        last = math.ceil((extent.xMaximum() - anchor_x) / step)
+        for k in range(first, last + 1):
+            x = anchor_x + k * step
+            line = QgsGeometry.fromPolylineXY([QgsPointXY(x, extent.yMinimum() - step),
+                                               QgsPointXY(x, extent.yMaximum() + step)])
+            (heavy if heavy_every and k % heavy_every == 0 else thin).append(line)
+        first = math.floor((extent.yMinimum() - anchor_y) / step)
+        last = math.ceil((extent.yMaximum() - anchor_y) / step)
+        for k in range(first, last + 1):
+            y = anchor_y + k * step
+            line = QgsGeometry.fromPolylineXY([QgsPointXY(extent.xMinimum() - step, y),
+                                               QgsPointXY(extent.xMaximum() + step, y)])
+            (heavy if heavy_every and k % heavy_every == 0 else thin).append(line)
+
+        root = project.layerTreeRoot()
+        # an empty group counts as false in QGIS 4, so test for None and not for truth
+        group = root.findGroup(GROUP_NAME)
+        if group is None:
+            group = root.insertGroup(0, GROUP_NAME)
+        colour = line_colour(style)
+        self.put_layer(group, "lines", self.line_layer("Grid lines", crs, thin, colour, 190, "0.3"), False)
+        self.put_layer(group, "heavy", self.line_layer("Heavy lines", crs, heavy, colour, 240, "0.8"), True)
+        self.put_layer(group, "labels", self.label_layer(crs, extent, px, x0, y0, step, style, label_size), True)
+        canvas.refresh()
+        if not quiet:
+            note = self.crs_note(crs, extent.center(), step, size)
+            if note:
+                self.message(note, Qgis.MessageLevel.Warning)
+            else:
+                self.message("%s squares." % size_name(size))
+
+    def line_layer(self, name, crs, lines, colour, alpha, width):
+        layer = QgsVectorLayer("LineString", name, "memory")
+        layer.setCrs(crs)
+        layer.setCustomProperty("index_grid", "auto")
+        features = []
+        for line in lines:
+            feature = QgsFeature()
+            feature.setGeometry(line)
+            features.append(feature)
+        layer.dataProvider().addFeatures(features)
+        layer.updateExtents()
+        ink = QColor(colour.red(), colour.green(), colour.blue(), alpha)
+        layer.setRenderer(QgsSingleSymbolRenderer(QgsLineSymbol.createSimple({"color": colour_text(ink),
+                                                                              "width": width})))
+        return layer
+
+    def label_layer(self, crs, extent, px, x0, y0, step, style, label_size):
+        # one point per label: letters along the top edge and numbers down the left edge,
+        # each at the centre of its square
+        layer = QgsVectorLayer("Point?field=text:string(12)&field=edge:string(6)", "Labels", "memory")
+        layer.setCrs(crs)
+        layer.setCustomProperty("index_grid", "auto")
+        factor = label_size / 12.0
+        pad_left, pad_top = self.pads()
+        follow = not self.fixed()
+        features = []
+
+        def add(text, edge, x, y):
+            feature = QgsFeature(layer.fields())
+            feature.setGeometry(QgsGeometry.fromPointXY(QgsPointXY(x, y)))
+            feature.setAttributes([text, edge])
+            features.append(feature)
+
+        # when the squares are narrower than a label, only every second, third... label is shown
+        skip_top = max(1, math.ceil(46 * factor * px / step))
+        skip_left = max(1, math.ceil(24 * factor * px / step))
+        top_y = extent.yMaximum() - 15 * factor * px
+        left_x = extent.xMinimum() + 24 * factor * px
+        first = math.floor((extent.xMinimum() - x0) / step)
+        last = math.ceil((extent.xMaximum() - x0) / step)
+        for column in range(first, last + 1):
+            x = x0 + (column + 0.5) * step
+            if x < extent.xMinimum() + pad_left * px or x > extent.xMaximum() - 12 * px:
+                continue
+            if (column < 0 and follow) or column % skip_top != 0:
+                continue
+            add(column_name(column), "top", x, top_y)
+        first = math.floor((y0 - extent.yMaximum()) / step)
+        last = math.ceil((y0 - extent.yMinimum()) / step)
+        for row in range(first, last + 1):
+            y = y0 - (row + 0.5) * step
+            if y > extent.yMaximum() - pad_top * px or y < extent.yMinimum() + 10 * px:
+                continue
+            if (row < 0 and follow) or row % skip_left != 0:
+                continue
+            add(row_name(row), "left", left_x, y)
+
+        layer.dataProvider().addFeatures(features)
+        layer.updateExtents()
+        layer.setRenderer(QgsNullSymbolRenderer())
+        settings = QgsPalLayerSettings()
+        settings.fieldName = "text"
+        settings.placement = Qgis.LabelPlacement.OverPoint
+        settings.placementSettings().setOverlapHandling(Qgis.LabelOverlapHandling.AllowOverlapIfRequired)
+        settings.setFormat(text_format(style, label_size))
+        layer.setLabeling(QgsVectorLayerSimpleLabeling(settings))
+        layer.setLabelsEnabled(True)
+        return layer
+
+    # ---------- saving the squares as an ordinary layer ----------
+    def save_squares(self):
+        if not self.active:
+            self.active = True
+            self.action.setChecked(True)
+            self.refresh(quiet=True)
+        if self.frame is None:
+            self.message("There is no grid in this view to save.", Qgis.MessageLevel.Warning)
+            return
+        canvas = self.iface.mapCanvas()
+        crs = canvas.mapSettings().destinationCrs()
+        extent = canvas.extent()
+        x0, y0, step = self.frame
+        follow = not self.fixed()
+        columns = range(math.floor((extent.xMinimum() - x0) / step), math.ceil((extent.xMaximum() - x0) / step))
+        rows = range(math.floor((y0 - extent.yMaximum()) / step), math.ceil((y0 - extent.yMinimum()) / step))
+        if len(columns) * len(rows) > MAX_SQUARES:
+            self.message("This view has about %d squares, which is too many to save. Zoom in first."
+                         % (len(columns) * len(rows)), Qgis.MessageLevel.Warning)
+            return
+        name = "Index squares %s" % size_name(self.size())
+        layer = QgsVectorLayer("Polygon?field=index:string(12)&field=column:string(6)&field=row:integer",
+                               name, "memory")
+        layer.setCrs(crs)
+        features = []
+        for column in columns:
+            for row in rows:
+                if follow and (column < 0 or row < 0):
+                    continue          # a strip at the edge that is not part of the index of this view
+                left = x0 + column * step
+                top = y0 - row * step
+                feature = QgsFeature(layer.fields())
+                feature.setGeometry(QgsGeometry.fromRect(QgsRectangle(left, top - step, left + step, top)))
+                feature.setAttributes([column_name(column) + row_name(row), column_name(column),
+                                       FIRST_ROW + row])
+                features.append(feature)
+        layer.dataProvider().addFeatures(features)
+        layer.updateExtents()
+        ink = line_colour(self.setting("style", "Tag"))
+        layer.setRenderer(QgsSingleSymbolRenderer(QgsFillSymbol.createSimple({
+            "color": "0,0,0,0", "outline_color": colour_text(ink), "outline_width": "0.3"})))
+        settings = QgsPalLayerSettings()
+        settings.fieldName = "index"
+        settings.setFormat(text_format("Plain", 8))
+        layer.setLabeling(QgsVectorLayerSimpleLabeling(settings))
+        layer.setLabelsEnabled(True)
+        QgsProject.instance().addMapLayer(layer)
+        text = "Saved %d squares as the temporary layer \"%s\". Export it to keep it." % (len(features), name)
+        if follow:
+            text += " The lettering follows the view, so this layer keeps the indices as they are now."
+        self.message(text)
+
+    # ---------- print layout ----------
+    def print_layout(self):
+        project = QgsProject.instance()
+        dialog = PrintDialog(self.iface.mainWindow(), project.title() or project.baseName() or "Index map",
+                             self.size(), self.setting("subsquares", False))
+        if not dialog.exec():
+            return
+        pdf_path = None
+        if dialog.pdf.isChecked():
+            pdf_path, chosen = QFileDialog.getSaveFileName(self.iface.mainWindow(), "Save the map as PDF",
+                                                           dialog.title.text() + ".pdf", "PDF (*.pdf)")
+            if not pdf_path:
+                return
+        layout = self.build_layout(dialog.title.text(), dialog.paper.currentText(),
+                                   dialog.orientation.currentText() == "Landscape", dialog.chosen_scale(),
+                                   dialog.chosen_size(), dialog.chosen_dpi(), dialog.legend.isChecked(),
+                                   dialog.language.currentText(), dialog.subsquares.isChecked(),
+                                   dialog.snap.isChecked(), pdf_path)
+        if layout is not None:
+            self.iface.openLayoutDesigner(layout)
+
+    def layout_label(self, layout, text, x, y, w, h, size, bold, colour=NAVY, align=None, text_style=None):
+        label = QgsLayoutItemLabel(layout)
+        label.setText(text)
+        if align is not None:
+            label.setHAlign(align)
+            label.setVAlign(Qt.AlignmentFlag.AlignVCenter)
+        if text_style is None:
+            font = QFont()
+            font.setBold(bold)
+            text_style = QgsTextFormat()
+            text_style.setFont(font)
+            text_style.setSize(size)
+            text_style.setColor(colour)
+        label.setTextFormat(text_style)
+        label.attemptSetSceneRect(QRectF(x, y, w, h))
+        layout.addLayoutItem(label)
+        return label
+
+    def map_grid(self, map_item, name, crs, interval, offset_x, offset_y):
+        grid = QgsLayoutItemMapGrid(name, map_item)
+        map_item.grids().addGrid(grid)
+        grid.setCrs(crs)
+        grid.setUnits(QgsLayoutItemMapGrid.GridUnit.MapUnit)
+        grid.setIntervalX(interval)
+        grid.setIntervalY(interval)
+        grid.setOffsetX(offset_x)
+        grid.setOffsetY(offset_y)
+        grid.setStyle(QgsLayoutItemMapGrid.GridStyle.Solid)
+        return grid
+
+    def build_layout(self, title, paper, landscape, scale, size, dpi, legend, language="English",
+                     subsquares=False, snap=False, pdf_path=None):
+        # scale None fits the current view. The map is drawn in the project CRS, as on screen.
+        project = QgsProject.instance()
+        canvas = self.iface.mapCanvas()
+        crs = canvas.mapSettings().destinationCrs()
+        if crs.isGeographic():
+            self.message("The project CRS (%s) uses degrees, so a grid in metres can't be drawn. "
+                         "Change the project CRS to a projected one, such as ETRS-TM35FIN." % crs.authid(),
+                         Qgis.MessageLevel.Critical)
+            return None
+        words = WORDS.get(language, WORDS["English"])
+        style = self.setting("style", "Tag")
+        heavy_every = self.setting("heavy", 0)
+        step = self.step(crs, size)
+        units = step / size             # map units in one metre
+        view = canvas.extent()
+
+        layout = QgsPrintLayout(project)
+        layout.initializeDefaults()
+        page = layout.pageCollection().page(0)
+        orientation = QgsLayoutItemPage.Orientation.Landscape if landscape else QgsLayoutItemPage.Orientation.Portrait
+        page.setPageSize(paper, orientation)
+        page_w = page.pageSize().width()
+        page_h = page.pageSize().height()
+        layout.renderContext().setDpi(dpi)
+
+        # millimetres: page margin, room for the labels at the left and top, and a strip for the legend
+        margin = 5
+        room_left, room_top = 11, 7.5
+        strip = 22 if legend else 0
+        gap = 2 if legend else 0
+        area_x = margin + room_left
+        area_y = margin + room_top
+        area_w = page_w - margin - area_x
+        area_h = page_h - margin - strip - gap - area_y
+
+        if scale is None:
+            scale = nice_number(max(view.width() / units / (area_w / 1000.0),
+                                    view.height() / units / (area_h / 1000.0)))
+        on_paper = size / scale * 1000.0          # the side of one square on paper, in millimetres
+        if on_paper < 4:
+            self.message("%s squares are too small to print at %s. Choose larger squares or a larger scale."
+                         % (size_name(size), scale_text(scale)), Qgis.MessageLevel.Warning)
+            return None
+
+        # where the lines sit: at anchor + whole steps (round coordinates, or the fixed origin)
+        origin = self.fixed_origin() if self.fixed() else None
+        anchor_x, anchor_y = origin if origin is not None else (0.0, 0.0)
+        centre = view.center()
+        map_x, map_y, map_w, map_h = area_x, area_y, area_w, area_h
+        columns = math.floor(area_w / on_paper)
+        rows = math.floor(area_h / on_paper)
+        if snap and (columns < 1 or rows < 1):
+            self.message("The squares are larger than the sheet, so the frame was not snapped.",
+                         Qgis.MessageLevel.Warning)
+            snap = False
+        if snap:
+            # the frame shrinks to whole squares and is centred in the room it had
+            map_w = columns * on_paper
+            map_h = rows * on_paper
+            map_x = area_x + (area_w - map_w) / 2.0
+            map_y = area_y + (area_h - map_h) / 2.0
+            x_min = anchor_x + round((centre.x() - columns * step / 2.0 - anchor_x) / step) * step
+            y_min = anchor_y + round((centre.y() - rows * step / 2.0 - anchor_y) / step) * step
+            extent = QgsRectangle(x_min, y_min, x_min + columns * step, y_min + rows * step)
+        else:
+            half_w = map_w / 1000.0 * scale * units / 2.0
+            half_h = map_h / 1000.0 * scale * units / 2.0
+            extent = QgsRectangle(centre.x() - half_w, centre.y() - half_h, centre.x() + half_w, centre.y() + half_h)
+        if origin is not None:
+            x0, y0 = origin
+        else:
+            # a tiny allowance keeps a snapped frame from losing its first square to rounding
+            x0, y0 = self.view_origin(extent, step, -step * 1e-6, -step * 1e-6)
+
+        map_item = QgsLayoutItemMap(layout)
+        map_item.attemptSetSceneRect(QRectF(map_x, map_y, map_w, map_h))
+        map_item.setCrs(crs)
+        # everything visible in the view, except the on-screen grid, which the layout draws itself
+        map_item.setLayers([layer for layer in canvas.layers() if layer.customProperty("index_grid") != "auto"])
+        map_item.setKeepLayerSet(True)
+        map_item.setExtent(extent)
+        map_item.setScale(scale)
+        map_item.setFrameEnabled(True)
+        layout.addLayoutItem(map_item)
+
+        ink = line_colour(style)
+        thin_ink = QColor(ink.red(), ink.green(), ink.blue(), 200)
+        grid = self.map_grid(map_item, "Index grid", crs, step, anchor_x % step, anchor_y % step)
+        grid.setLineSymbol(QgsLineSymbol.createSimple({"color": colour_text(thin_ink), "width": "0.2"}))
+        if heavy_every:
+            wide = step * heavy_every
+            heavy = self.map_grid(map_item, "Index grid heavy lines", crs, wide, anchor_x % wide, anchor_y % wide)
+            heavy.setLineSymbol(QgsLineSymbol.createSimple({"color": colour_text(ink), "width": "0.6"}))
+
+        # The columns and rows of this sheet. A square counts only if its centre is on the sheet,
+        # that is, if at least half of it is visible.
+        tiny = step * 1e-6
+        first_column = math.ceil((extent.xMinimum() - tiny - x0) / step - 0.5)
+        last_column = math.floor((extent.xMaximum() + tiny - x0) / step - 0.5)
+        first_row = math.ceil((y0 - extent.yMaximum() - tiny) / step - 0.5)
+        last_row = math.floor((y0 - extent.yMinimum() + tiny) / step - 0.5)
+
+        # The labels are boxes outside the map frame, each level with the centre of its square
+        # and a little clear of the frame. Where the squares are narrower than a box, some are left out.
+        box_h = 4.4
+        box_gap = 1.6
+        widest = max(len(column_name(first_column)), len(column_name(last_column)))
+        top_w = 4.0 + 1.9 * widest
+        left_w = 3.6 + 1.9 * max(len(row_name(first_row)), len(row_name(last_row)))
+        skip_top = max(1, math.ceil((top_w + 0.8) / on_paper))
+        skip_left = max(1, math.ceil((box_h + 0.8) / on_paper))
+        for column in range(first_column, last_column + 1):
+            if column % skip_top == 0:
+                centre_x = map_x + (x0 + (column + 0.5) * step - extent.xMinimum()) / step * on_paper
+                self.sheet_label(layout, column_name(column), centre_x, map_y - box_gap - box_h / 2.0,
+                                 top_w, box_h, style)
+        for row in range(first_row, last_row + 1):
+            if row % skip_left == 0:
+                centre_y = map_y + (extent.yMaximum() - (y0 - (row + 0.5) * step)) / step * on_paper
+                self.sheet_label(layout, row_name(row), map_x - box_gap - left_w / 2.0, centre_y,
+                                 left_w, box_h, style)
+
+        # the sub-squares are drawn in one square near the lower left corner of the map
+        example_square = ""
+        if subsquares and last_column >= first_column and last_row >= first_row:
+            column = min(first_column + 1, last_column)
+            row = max(last_row - 1, first_row)
+            example_square = column_name(column) + row_name(row)
+            left = map_x + (x0 + column * step - extent.xMinimum()) / step * on_paper
+            top = map_y + (extent.yMaximum() - (y0 - row * step)) / step * on_paper
+            self.subsquare_key(layout, left, top, on_paper, False)
+
+        if legend:
+            def named(metres):
+                # Finnish writes 2,5 km with a decimal comma
+                return size_name(metres).replace(".", ",") if language == "Finnish" else size_name(metres)
+
+            grid_text = words["grid"] % named(size)
+            if heavy_every:
+                grid_text += words["heavy"] % named(size * heavy_every)
+            lines = [
+                "%s   |   %s" % (words["scale"] % scale_text(scale), grid_text),
+                words["range"] % (column_name(first_column), column_name(last_column),
+                                  row_name(first_row), row_name(last_row)),
+                "%s (%s)" % (crs.description(), crs.authid()),
+            ]
+            note = self.crs_note(crs, extent.center(), step, size)
+            if note:
+                lines.append(note)
+            strip_y = page_h - margin - strip
+            self.layout_label(layout, title, area_x, strip_y, area_w * 0.42, 6, 13, True)
+            self.layout_label(layout, "\n".join(lines), area_x, strip_y + 6, area_w * 0.42, strip - 6, 7.5, False)
+            if example_square:
+                # the key and its explanation sit side by side
+                half_size = named(size / 2.0)
+                if language == "Finnish":
+                    half_size = "%s × %s" % (half_size, half_size)
+                key_x = area_x + area_w * 0.43
+                self.subsquare_key(layout, key_x, strip_y + 3, 13, True)
+                self.layout_label(layout, words["sub"] % (half_size, example_square, example_square + "A"),
+                                  key_x + 15, strip_y + 2.5, area_w * 0.25 - 15, strip - 3, 7.5, False)
+            segment = nice_number(0.02 * scale)      # two segments, together 40 to 50 mm long
+            bar = QgsLayoutItemScaleBar(layout)
+            bar.setStyle("Single Box")
+            bar.setLinkedMap(map_item)
+            if segment >= 1000:
+                bar.setUnits(Qgis.DistanceUnit.Kilometers)
+                bar.setUnitsPerSegment(segment / 1000.0)
+                bar.setUnitLabel("km")
+            else:
+                bar.setUnits(Qgis.DistanceUnit.Meters)
+                bar.setUnitsPerSegment(segment)
+                bar.setUnitLabel("m")
+            bar.setNumberOfSegments(2)
+            bar.setNumberOfSegmentsLeft(0)
+            bar.setHeight(2.2)
+            bar.update()
+            layout.addLayoutItem(bar)
+            bar.attemptMove(QgsLayoutPoint(area_x + area_w * 0.71, strip_y + 4, Qgis.LayoutUnit.Millimeters))
+            # the arrow points to true north, which can differ a little from straight up
+            arrow = QgsLayoutItemPicture(layout)
+            arrow.setPicturePath(":/images/north_arrows/layout_default_north_arrow.svg")
+            arrow.attemptSetSceneRect(QRectF(area_x + area_w - 10, strip_y + 1, 10, strip - 2))
+            arrow.setLinkedMap(map_item)
+            arrow.setNorthMode(QgsLayoutItemPicture.NorthMode.TrueNorth)
+            layout.addLayoutItem(arrow)
+
+        # a name that is not taken yet
+        manager = project.layoutManager()
+        base = "%s, %s" % (title or "Index map", scale_text(scale))
+        name = base
+        number = 2
+        while manager.layoutByName(name) is not None:
+            name = "%s (%d)" % (base, number)
+            number += 1
+        layout.setName(name)
+        manager.addLayout(layout)
+        if pdf_path:
+            settings = QgsLayoutExporter.PdfExportSettings()
+            settings.dpi = dpi
+            result = QgsLayoutExporter(layout).exportToPdf(pdf_path, settings)
+            if result == QgsLayoutExporter.ExportResult.Success:
+                self.message("Saved %s" % pdf_path)
+            else:
+                self.message("The PDF could not be saved.", Qgis.MessageLevel.Warning)
+        return layout
+
+    def sheet_label(self, layout, text, centre_x, centre_y, w, h, style):
+        # one label of the print: a box in the chosen style with the text in its middle
+        text_colour, fill, stroke, radius = style_colours(style)
+        x = centre_x - w / 2.0
+        y = centre_y - h / 2.0
+        if fill is not None:
+            box = QgsLayoutItemShape(layout)
+            box.setShapeType(QgsLayoutItemShape.Shape.Rectangle)
+            box.setCornerRadius(QgsLayoutMeasurement(radius, Qgis.LayoutUnit.Millimeters))
+            box.setSymbol(QgsFillSymbol.createSimple({"color": colour_text(fill), "outline_color": colour_text(stroke),
+                                                      "outline_width": "0.2"}))
+            box.attemptSetSceneRect(QRectF(x, y, w, h))
+            layout.addLayoutItem(box)
+        label = self.layout_label(layout, text, x, y, w, h, 8, True, text_colour, Qt.AlignmentFlag.AlignHCenter)
+        label.setMargin(0)
+
+    def subsquare_key(self, layout, x, y, side, in_legend):
+        # A square divided into four, lettered A B on top and C D below. In the legend it is a small
+        # white box; on the map it is drawn into one square of the grid, without hiding the map.
+        box = QgsLayoutItemShape(layout)
+        box.setShapeType(QgsLayoutItemShape.Shape.Rectangle)
+        box.setSymbol(QgsFillSymbol.createSimple({"color": "255,255,255,255" if in_legend else "255,255,255,90",
+                                                  "outline_color": "0,0,0,255",
+                                                  "outline_width": "0.3" if in_legend else "0.6"}))
+        box.attemptSetSceneRect(QRectF(x, y, side, side))
+        layout.addLayoutItem(box)
+        half = side / 2.0
+        dashed = {"color": "0,0,0,255", "width": "0.25", "line_style": "dash"}
+        for start, end in ((QPointF(x + half, y), QPointF(x + half, y + side)),
+                           (QPointF(x, y + half), QPointF(x + side, y + half))):
+            line = QgsLayoutItemPolyline(QPolygonF([start, end]), layout)
+            line.setSymbol(QgsLineSymbol.createSimple(dashed))
+            layout.addLayoutItem(line)
+        if half < 3.5:
+            return                  # the quarters are too small on paper for letters
+        letter_style = text_format("Plain", min(9.0, half * 1.4))
+        for letter, column, row in (("A", 0, 0), ("B", 1, 0), ("C", 0, 1), ("D", 1, 1)):
+            label = self.layout_label(layout, letter, x + column * half, y + row * half, half, half, 8, True, BLACK,
+                                      Qt.AlignmentFlag.AlignHCenter, letter_style)
+            label.setMargin(0)
