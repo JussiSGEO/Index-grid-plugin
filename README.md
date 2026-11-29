@@ -10,7 +10,7 @@ The plugin adds two buttons to the QGIS toolbar.
 
 The menu beside the button holds the settings.
 
-- **Square size**: Automatic, which is the default, takes the size from the map scale so that the squares are at least 15 mm wide on paper, for example 500 m at 1:25 000 and 5 km at 1:200 000. You can also choose a size from 50 m to 100 km or type any size in metres, and that size then stays as it is while you zoom.
+- **Square size**: Automatic, which is the default, takes the size from the map scale so that the squares are at least 15 mm wide on paper, for example 500 m at 1:25 000 and 5 km at 1:200 000. You can also choose a size from 10 m to 100 km or type any size in metres, and that size then stays as it is while you zoom.
 - **Lettering**: "Follows the view" makes the top left square of the view AA10. "Fixed to the ground" keeps an origin that is stored in the project, so a square keeps its index wherever you pan.
 - **Label style**: Tag, Boxed, Dark or Plain, in three sizes.
 - **Heavier lines**: every 2nd, 5th or 10th line can be drawn heavier.
@@ -21,7 +21,7 @@ The menu beside the button holds the settings.
 
 ## Installation
 
-Download the latest zip file from the [dist](dist) folder of this repository; the current one is [index_grid_1.2.1.zip](dist/index_grid_1.2.1.zip). In QGIS, open Plugins > Manage and Install Plugins > Install from ZIP, select the file and press Install Plugin.
+Download the latest zip file from the [dist](dist) folder of this repository; the current one is [index_grid_1.2.2.zip](dist/index_grid_1.2.2.zip). In QGIS, open Plugins > Manage and Install Plugins > Install from ZIP, select the file and press Install Plugin.
 
 The plugin needs QGIS 3.40 or newer and nothing else. It has been tested on QGIS 4.0.
 

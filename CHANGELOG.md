@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.2
+
+- Square sizes of 10 m and 20 m are added, so the automatic size also suits scales larger than 1:3 000.
+
 ## 1.2.1
 
 - Print layout: the caption under the north diagram no longer reaches past the edge of the page.

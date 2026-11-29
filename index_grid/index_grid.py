@@ -36,7 +36,7 @@ from qgis.core import (
 )
 
 # square sizes in metres
-SIZES = [50, 100, 200, 250, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000]
+SIZES = [10, 20, 50, 100, 200, 250, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000]
 AUTO_MM = 15.0               # automatic size: the smallest size whose squares are at least this wide on paper
 STYLES = ["Tag", "Boxed", "Dark", "Plain"]                    # label style templates
 HEAVY = {0: "Off", 2: "Every 2nd line", 5: "Every 5th line", 10: "Every 10th line"}
