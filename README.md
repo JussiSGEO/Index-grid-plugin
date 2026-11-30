@@ -22,7 +22,7 @@ The menu beside the button holds the settings.
 
 ## Installation
 
-Download the latest zip file from the [dist](dist) folder of this repository; the current one is [index_grid_1.3.0.zip](dist/index_grid_1.3.0.zip). In QGIS, open Plugins > Manage and Install Plugins > Install from ZIP, select the file and press Install Plugin.
+Download the latest zip file from the [dist](dist) folder of this repository; the current one is [index_grid_1.3.1.zip](dist/index_grid_1.3.1.zip). In QGIS, open Plugins > Manage and Install Plugins > Install from ZIP, select the file and press Install Plugin.
 
 The plugin needs QGIS 3.40 or newer and nothing else. It has been tested on QGIS 4.0.
 

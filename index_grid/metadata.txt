@@ -4,7 +4,7 @@ qgisMinimumVersion=3.40
 qgisMaximumVersion=4.99
 description=A rectangular index grid for the current map view, with letters along the top and numbers down the left, and a print layout
 about=Adds a toolbar button that draws a rectangular grid over the map view in the project CRS, so the lines are always horizontal and vertical. The square size follows the map scale automatically, or is chosen in metres (10 m to 100 km, or typed in). Columns are lettered AA, AB, AC and so on along the top, and rows are numbered from 10 down the left. Each label sits at the centre of its square and follows the edge of the view. The lettering either follows the view or is fixed to the ground with an origin stored in the project. There are four label styles, optional heavier lines, the index of the square under the cursor in the status bar, and a command to save the squares as a polygon layer. A second button makes a print layout with a choice of paper size, scale, resolution and a legend in English or Finnish, with an optional sub-square key and snapping of the map frame to whole squares.
-version=1.3.0
+version=1.3.1
 author=Jussi Mattila
 email=jussi@sgeo.fi
 homepage=https://github.com/JussiSGEO/Index-grid-plugin
@@ -15,7 +15,9 @@ category=Vector
 tags=grid,index,reference,squares,print,layout
 experimental=False
 deprecated=False
-changelog=1.3.0
+changelog=1.3.1
+    - No change in behaviour: the alphabet is no longer written out as a long text in the code, which the security scan of the plugin repository took for a secret.
+    1.3.0
     - New Index labels menu: letters across and numbers down (AB11), numbers across and letters down (B11), or numbers on both (02-11). Letters can start at A or AA and can skip I and O, the first number can be set, and the rows can be counted from the bottom. These choices are stored in the project.
     1.2.2
     - Square sizes of 10 m and 20 m are added, so the automatic size also suits scales larger than 1:3 000.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.1
+
+- No change in behaviour: the alphabet is no longer written out as a long text in the code, which the security scan of the plugin repository took for a secret.
+
 ## 1.3.0
 
 - New Index labels menu: letters across and numbers down (AB11), numbers across and letters down (B11), or numbers on both (02-11).

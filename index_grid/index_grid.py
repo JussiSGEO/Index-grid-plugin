@@ -16,6 +16,7 @@
 import datetime
 import math
 import os
+import string
 
 from qgis.PyQt.QtCore import Qt, QPointF, QRectF, QSizeF, QTimer
 from qgis.PyQt.QtGui import QAction, QColor, QFont, QIcon, QPolygonF
@@ -99,7 +100,9 @@ def letters(index, double, skip):
     # double: AA, AB ... ZZ, then AAA. Otherwise A, B ... Z, then AA, as in a spreadsheet.
     # skip leaves out I and O, which are easily read as 1 and 0.
     # Squares before the origin (fixed lettering only) get a minus sign.
-    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ" if skip else "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    alphabet = string.ascii_uppercase
+    if skip:
+        alphabet = alphabet.replace("I", "").replace("O", "")
     base = len(alphabet)
     sign = ""
     if index < 0:
